@@ -54,6 +54,8 @@
 #ifndef SYN_PID_H
 #define SYN_PID_H
 
+#include "../common/syn_defs.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -108,6 +110,8 @@ typedef struct {
         .scale = (scale_val),                                  \
         .out_min = (omin),                                     \
         .out_max = (omax),                                     \
+        .integral_max = 0,                                     \
+        .d_filter_alpha = 0U,                                  \
     })
 
 /* ── PID instance ───────────────────────────────────────────────────────── */

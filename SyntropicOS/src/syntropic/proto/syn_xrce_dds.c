@@ -10,6 +10,7 @@
 #if !defined(SYN_USE_XRCE_DDS) || SYN_USE_XRCE_DDS
 
 #include "../port/syn_port_system.h"
+#include "../sched/syn_sched.h"
 #include "syn_xrce_dds.h"
 
 #include <string.h>
@@ -38,7 +39,7 @@ static size_t cdr_pad_writer(SYN_CDR_Writer *w, size_t align)
     size_t remainder = w->pos % align;
     if (remainder != 0U) {
         size_t pad = align - remainder;
-        if (w->pos + pad > w->size) {
+        if (pad > (w->size - w->pos)) {
             w->error = true;
             return w->pos;
         }
@@ -59,7 +60,7 @@ static size_t cdr_pad_reader(SYN_CDR_Reader *r, size_t align)
     size_t remainder = r->pos % align;
     if (remainder != 0U) {
         size_t pad = align - remainder;
-        if (r->pos + pad > r->size) {
+        if (pad > (r->size - r->pos)) {
             r->error = true;
             return r->pos;
         }
@@ -83,7 +84,7 @@ void syn_cdr_writer_init(SYN_CDR_Writer *w, uint8_t *buf, size_t size)
 
 bool syn_cdr_write_u8(SYN_CDR_Writer *w, uint8_t v)
 {
-    if (w == NULL || w->error || w->pos + 1U > w->size) {
+    if (w == NULL || w->error || (w->size - w->pos) < 1U) {
         if (w != NULL) {
             w->error = true;
         }
@@ -99,7 +100,7 @@ bool syn_cdr_write_u16(SYN_CDR_Writer *w, uint16_t v)
         return false;
     }
     (void)cdr_pad_writer(w, 2U);
-    if (w->error || w->pos + 2U > w->size) {
+    if (w->error || (w->size - w->pos) < 2U) {
         w->error = true;
         return false;
     }
@@ -114,7 +115,7 @@ bool syn_cdr_write_u32(SYN_CDR_Writer *w, uint32_t v)
         return false;
     }
     (void)cdr_pad_writer(w, 4U);
-    if (w->error || w->pos + 4U > w->size) {
+    if (w->error || (w->size - w->pos) < 4U) {
         w->error = true;
         return false;
     }
@@ -131,7 +132,7 @@ bool syn_cdr_write_u64(SYN_CDR_Writer *w, uint64_t v)
         return false;
     }
     (void)cdr_pad_writer(w, 8U);
-    if (w->error || w->pos + 8U > w->size) {
+    if (w->error || (w->size - w->pos) < 8U) {
         w->error = true;
         return false;
     }
@@ -192,7 +193,7 @@ bool syn_cdr_write_string(SYN_CDR_Writer *w, const char *str)
     if (!syn_cdr_write_u32(w, (uint32_t)str_len)) {
         return false;
     }
-    if (w->pos + str_len > w->size) {
+    if (str_len > (w->size - w->pos)) {
         w->error = true;
         return false;
     }
@@ -209,7 +210,7 @@ bool syn_cdr_write_bytes(SYN_CDR_Writer *w, const uint8_t *bytes, size_t len)
         }
         return false;
     }
-    if (w->pos + len > w->size) {
+    if (len > (w->size - w->pos)) {
         w->error = true;
         return false;
     }
@@ -235,7 +236,7 @@ void syn_cdr_reader_init(SYN_CDR_Reader *r, const uint8_t *buf, size_t size)
 
 bool syn_cdr_read_u8(SYN_CDR_Reader *r, uint8_t *out)
 {
-    if (r == NULL || r->error || out == NULL || r->pos + 1U > r->size) {
+    if (r == NULL || r->error || out == NULL || (r->size - r->pos) < 1U) {
         if (r != NULL) {
             r->error = true;
         }
@@ -251,7 +252,7 @@ bool syn_cdr_read_u16(SYN_CDR_Reader *r, uint16_t *out)
         return false;
     }
     (void)cdr_pad_reader(r, 2U);
-    if (r->error || r->pos + 2U > r->size) {
+    if (r->error || (r->size - r->pos) < 2U) {
         r->error = true;
         return false;
     }
@@ -266,7 +267,7 @@ bool syn_cdr_read_u32(SYN_CDR_Reader *r, uint32_t *out)
         return false;
     }
     (void)cdr_pad_reader(r, 4U);
-    if (r->error || r->pos + 4U > r->size) {
+    if (r->error || (r->size - r->pos) < 4U) {
         r->error = true;
         return false;
     }
@@ -282,7 +283,7 @@ bool syn_cdr_read_u64(SYN_CDR_Reader *r, uint64_t *out)
         return false;
     }
     (void)cdr_pad_reader(r, 8U);
-    if (r->error || r->pos + 8U > r->size) {
+    if (r->error || (r->size - r->pos) < 8U) {
         r->error = true;
         return false;
     }
@@ -357,14 +358,13 @@ bool syn_cdr_read_string(SYN_CDR_Reader *r, char *out_buf, size_t max_len)
     if (!syn_cdr_read_u32(r, &str_len)) {
         return false;
     }
-    if (str_len == 0U || r->pos + str_len > r->size) {
+    if (str_len == 0U || (size_t)str_len > (r->size - r->pos) || (size_t)str_len > max_len ||
+        r->data[r->pos + (size_t)str_len - 1U] != '\0') {
         r->error = true;
         return false;
     }
-    size_t copy_len = (str_len < max_len) ? str_len : max_len - 1U;
-    (void)memcpy(out_buf, &r->data[r->pos], copy_len);
-    out_buf[copy_len] = '\0';
-    r->pos += str_len;
+    (void)memcpy(out_buf, &r->data[r->pos], (size_t)str_len);
+    r->pos += (size_t)str_len;
     return true;
 }
 
@@ -376,7 +376,7 @@ bool syn_cdr_read_bytes(SYN_CDR_Reader *r, uint8_t *out_buf, size_t len)
         }
         return false;
     }
-    if (r->pos + len > r->size) {
+    if (len > (r->size - r->pos)) {
         r->error = true;
         return false;
     }
@@ -403,7 +403,7 @@ static void xrce_write_header(SYN_CDR_Writer *w, uint8_t session_id, uint8_t str
     (void)syn_cdr_write_u8(w, session_id);
     (void)syn_cdr_write_u8(w, stream_id);
     (void)syn_cdr_write_u16(w, seq_num);
-    if (session_id == 0x00U || session_id >= 0x80U) {
+    if (session_id < 0x80U) {
         (void)syn_cdr_write_u32(w, client_key);
     }
 }
@@ -417,6 +417,7 @@ static void xrce_write_header(SYN_CDR_Writer *w, uint8_t session_id, uint8_t str
  */
 static size_t xrce_start_submessage(SYN_CDR_Writer *w, uint8_t submsg_id, uint8_t flags)
 {
+    (void)cdr_pad_writer(w, 4U);
     (void)syn_cdr_write_u8(w, submsg_id);
     (void)syn_cdr_write_u8(w, flags | SYN_XRCE_FLAG_LITTLE_ENDIAN);
     size_t len_pos = w->pos;
@@ -431,10 +432,15 @@ static size_t xrce_start_submessage(SYN_CDR_Writer *w, uint8_t submsg_id, uint8_
  */
 static void xrce_finish_submessage(SYN_CDR_Writer *w, size_t len_pos)
 {
-    if (w->error || len_pos + 2U > w->pos) {
+    if (w->error || w->pos < 2U || len_pos > (w->pos - 2U)) {
         return;
     }
-    uint16_t submsg_len = (uint16_t)(w->pos - (len_pos + 2U));
+    size_t payload_len = (w->pos - 2U) - len_pos;
+    if (payload_len > UINT16_MAX) {
+        w->error = true;
+        return;
+    }
+    uint16_t submsg_len = (uint16_t)payload_len;
     w->data[len_pos] = (uint8_t)(submsg_len & 0xFFU);
     w->data[len_pos + 1U] = (uint8_t)((submsg_len >> 8U) & 0xFFU);
 }
@@ -496,35 +502,35 @@ SYN_Status syn_xrce_client_create_session(SYN_XRCE_Client *client)
     }
 
     client->state = SYN_XRCE_STATE_CONNECTING;
+    client->heartbeat_sent = false;
+    client->last_heartbeat_ms = 0U;
     return SYN_OK;
 }
 
 /**
  * @brief Register local XRCE object in client's internal entity table.
- * @param client Client instance pointer.
+ * @param client Client instance pointer (caller guarantees object_count < SYN_XRCE_MAX_OBJECTS).
  * @param id Object identifier.
  * @param kind Object kind (participant, topic, publisher, etc.).
  * @param parent Parent object identifier.
- * @return SYN_OK on success, SYN_ERROR on table overflow.
  */
-static SYN_Status xrce_register_local_object(SYN_XRCE_Client *client, uint16_t id, uint8_t kind,
-                                             uint16_t parent)
+static void xrce_register_local_object(SYN_XRCE_Client *client, uint16_t id, uint8_t kind,
+                                       uint16_t parent)
 {
-    if (client->object_count >= SYN_XRCE_MAX_OBJECTS) {
-        return SYN_ERROR;
-    }
     SYN_XRCE_Object *obj = &client->objects[client->object_count++];
     obj->id = id;
     obj->kind = kind;
     obj->parent = parent;
-    obj->configured = true;
-    return SYN_OK;
+    obj->configured = false;
 }
 
 SYN_Status syn_xrce_client_create_participant(SYN_XRCE_Client *client, uint16_t participant_id)
 {
     if (client == NULL || client->cfg.transport == NULL) {
         return SYN_INVALID_PARAM;
+    }
+    if (client->object_count >= SYN_XRCE_MAX_OBJECTS) {
+        return SYN_ERROR;
     }
 
     SYN_CDR_Writer w;
@@ -546,15 +552,20 @@ SYN_Status syn_xrce_client_create_participant(SYN_XRCE_Client *client, uint16_t 
         return SYN_ERROR;
     }
 
-    return xrce_register_local_object(client, participant_id, SYN_XRCE_OBJKIND_PARTICIPANT, 0U);
+    xrce_register_local_object(client, participant_id, SYN_XRCE_OBJKIND_PARTICIPANT, 0U);
+    return SYN_OK;
 }
 
 SYN_Status syn_xrce_client_create_topic(SYN_XRCE_Client *client, uint16_t topic_id,
                                         uint16_t participant_id, const char *topic_name,
                                         const char *type_name)
 {
-    if (client == NULL || topic_name == NULL || type_name == NULL) {
+    if (client == NULL || client->cfg.transport == NULL || topic_name == NULL ||
+        type_name == NULL) {
         return SYN_INVALID_PARAM;
+    }
+    if (client->object_count >= SYN_XRCE_MAX_OBJECTS) {
+        return SYN_ERROR;
     }
 
     SYN_CDR_Writer w;
@@ -578,14 +589,18 @@ SYN_Status syn_xrce_client_create_topic(SYN_XRCE_Client *client, uint16_t topic_
         return SYN_ERROR;
     }
 
-    return xrce_register_local_object(client, topic_id, SYN_XRCE_OBJKIND_TOPIC, participant_id);
+    xrce_register_local_object(client, topic_id, SYN_XRCE_OBJKIND_TOPIC, participant_id);
+    return SYN_OK;
 }
 
 SYN_Status syn_xrce_client_create_publisher(SYN_XRCE_Client *client, uint16_t publisher_id,
                                             uint16_t participant_id)
 {
-    if (client == NULL) {
+    if (client == NULL || client->cfg.transport == NULL) {
         return SYN_INVALID_PARAM;
+    }
+    if (client->object_count >= SYN_XRCE_MAX_OBJECTS) {
+        return SYN_ERROR;
     }
 
     SYN_CDR_Writer w;
@@ -607,15 +622,18 @@ SYN_Status syn_xrce_client_create_publisher(SYN_XRCE_Client *client, uint16_t pu
         return SYN_ERROR;
     }
 
-    return xrce_register_local_object(client, publisher_id, SYN_XRCE_OBJKIND_PUBLISHER,
-                                      participant_id);
+    xrce_register_local_object(client, publisher_id, SYN_XRCE_OBJKIND_PUBLISHER, participant_id);
+    return SYN_OK;
 }
 
 SYN_Status syn_xrce_client_create_subscriber(SYN_XRCE_Client *client, uint16_t subscriber_id,
                                              uint16_t participant_id)
 {
-    if (client == NULL) {
+    if (client == NULL || client->cfg.transport == NULL) {
         return SYN_INVALID_PARAM;
+    }
+    if (client->object_count >= SYN_XRCE_MAX_OBJECTS) {
+        return SYN_ERROR;
     }
 
     SYN_CDR_Writer w;
@@ -637,15 +655,18 @@ SYN_Status syn_xrce_client_create_subscriber(SYN_XRCE_Client *client, uint16_t s
         return SYN_ERROR;
     }
 
-    return xrce_register_local_object(client, subscriber_id, SYN_XRCE_OBJKIND_SUBSCRIBER,
-                                      participant_id);
+    xrce_register_local_object(client, subscriber_id, SYN_XRCE_OBJKIND_SUBSCRIBER, participant_id);
+    return SYN_OK;
 }
 
 SYN_Status syn_xrce_client_create_datawriter(SYN_XRCE_Client *client, uint16_t writer_id,
                                              uint16_t publisher_id, uint16_t topic_id)
 {
-    if (client == NULL) {
+    if (client == NULL || client->cfg.transport == NULL) {
         return SYN_INVALID_PARAM;
+    }
+    if (client->object_count >= SYN_XRCE_MAX_OBJECTS) {
+        return SYN_ERROR;
     }
 
     SYN_CDR_Writer w;
@@ -668,14 +689,18 @@ SYN_Status syn_xrce_client_create_datawriter(SYN_XRCE_Client *client, uint16_t w
         return SYN_ERROR;
     }
 
-    return xrce_register_local_object(client, writer_id, SYN_XRCE_OBJKIND_DATAWRITER, publisher_id);
+    xrce_register_local_object(client, writer_id, SYN_XRCE_OBJKIND_DATAWRITER, publisher_id);
+    return SYN_OK;
 }
 
 SYN_Status syn_xrce_client_create_datareader(SYN_XRCE_Client *client, uint16_t reader_id,
                                              uint16_t subscriber_id, uint16_t topic_id)
 {
-    if (client == NULL) {
+    if (client == NULL || client->cfg.transport == NULL) {
         return SYN_INVALID_PARAM;
+    }
+    if (client->object_count >= SYN_XRCE_MAX_OBJECTS) {
+        return SYN_ERROR;
     }
 
     SYN_CDR_Writer w;
@@ -698,8 +723,8 @@ SYN_Status syn_xrce_client_create_datareader(SYN_XRCE_Client *client, uint16_t r
         return SYN_ERROR;
     }
 
-    return xrce_register_local_object(client, reader_id, SYN_XRCE_OBJKIND_DATAREADER,
-                                      subscriber_id);
+    xrce_register_local_object(client, reader_id, SYN_XRCE_OBJKIND_DATAREADER, subscriber_id);
+    return SYN_OK;
 }
 
 SYN_Status syn_xrce_client_write_data(SYN_XRCE_Client *client, uint16_t writer_id,
@@ -757,8 +782,147 @@ SYN_Status syn_xrce_client_read_data(SYN_XRCE_Client *client, uint16_t reader_id
     return SYN_OK;
 }
 
-SYN_Status syn_xrce_client_step(SYN_XRCE_Client *client, uint32_t now_ms)
+/**
+ * @brief Apply an inbound XRCE STATUS result to session state and local object table.
+ * @param client XRCE client instance.
+ * @param req_id Request identifier reported in STATUS.
+ * @param obj_id Target object identifier reported in STATUS.
+ * @param status XRCE status byte (0x00 OK, 0x01 OK_MATCHED, >= 0x11 / 0x80 error).
+ */
+static void xrce_handle_status(SYN_XRCE_Client *client, uint16_t req_id, uint16_t obj_id,
+                               uint8_t status)
 {
+    bool is_ok = (status == SYN_XRCE_STATUS_OK) || (status == SYN_XRCE_STATUS_OK_MATCHED);
+    if (is_ok) {
+        if (client->state == SYN_XRCE_STATE_CONNECTING) {
+            client->state = SYN_XRCE_STATE_CONNECTED;
+        }
+        for (size_t i = 0U; i < client->object_count; i++) {
+            if (client->objects[i].id == obj_id) {
+                client->objects[i].configured = true;
+            }
+        }
+    } else {
+        if (client->state == SYN_XRCE_STATE_CONNECTING && obj_id == 0U) {
+            client->state = SYN_XRCE_STATE_ERROR;
+        }
+        for (size_t i = 0U; i < client->object_count; i++) {
+            if (client->objects[i].id == obj_id) {
+                client->object_count--;
+                for (size_t j = i; j < client->object_count; j++) {
+                    client->objects[j] = client->objects[j + 1U];
+                }
+                (void)memset(&client->objects[client->object_count], 0, sizeof(SYN_XRCE_Object));
+                break;
+            }
+        }
+    }
+
+    if (client->cfg.on_status != NULL) {
+        client->cfg.on_status(req_id, status, client->cfg.user_data);
+    }
+}
+
+/**
+ * @brief Decode a single inbound XRCE submessage body within [r->pos, submsg_end).
+ * @param client     XRCE client instance.
+ * @param r          CDR reader positioned at submessage payload start.
+ * @param submsg_id  Submessage identifier.
+ * @param submsg_end Exclusive end byte offset of the submessage inside r->data.
+ */
+static void xrce_dispatch_submessage(SYN_XRCE_Client *client, SYN_CDR_Reader *r, uint8_t submsg_id,
+                                     size_t submsg_end)
+{
+    if (submsg_id == SYN_XRCE_SUBMSG_STATUS) {
+        uint16_t req_id = 0U;
+        uint16_t obj_id = 0U;
+        uint8_t status = 0U;
+        uint8_t impl_status = 0U;
+        (void)syn_cdr_read_u16(r, &req_id);
+        (void)syn_cdr_read_u16(r, &obj_id);
+        (void)syn_cdr_read_u8(r, &status);
+        (void)syn_cdr_read_u8(r, &impl_status);
+
+        if (!r->error && r->pos <= submsg_end) {
+            xrce_handle_status(client, req_id, obj_id, status);
+        }
+    } else if (submsg_id == SYN_XRCE_SUBMSG_DATA) {
+        uint16_t req_id = 0U;
+        uint16_t obj_id = 0U;
+        uint8_t data_fmt = 0U;
+        (void)syn_cdr_read_u16(r, &req_id);
+        (void)syn_cdr_read_u16(r, &obj_id);
+        (void)syn_cdr_read_u8(r, &data_fmt);
+
+        if (!r->error && r->pos <= submsg_end) {
+            size_t pld_len = submsg_end - r->pos;
+            if (client->cfg.on_data != NULL && pld_len > 0U) {
+                client->cfg.on_data(obj_id, &r->data[r->pos], pld_len, client->cfg.user_data);
+            }
+        }
+    } else {
+        /* Skip other submessages */
+    }
+}
+
+/**
+ * @brief Parse inbound XRCE datagram header and iterate bounded submessages.
+ * @param client XRCE client instance.
+ * @param rx_len Length of received datagram in client->cfg.rx_buf.
+ */
+static void xrce_parse_rx_frame(SYN_XRCE_Client *client, size_t rx_len)
+{
+    SYN_CDR_Reader r;
+    syn_cdr_reader_init(&r, client->cfg.rx_buf, rx_len);
+
+    uint8_t session_id = 0U;
+    uint8_t stream_id = 0U;
+    uint16_t seq_num = 0U;
+    (void)syn_cdr_read_u8(&r, &session_id);
+    (void)syn_cdr_read_u8(&r, &stream_id);
+    (void)syn_cdr_read_u16(&r, &seq_num);
+
+    if (session_id < 0x80U) {
+        uint32_t client_key = 0U;
+        (void)syn_cdr_read_u32(&r, &client_key);
+    }
+
+    while (!r.error && r.pos <= r.size && (r.size - r.pos) >= 4U) {
+        uint8_t submsg_id = 0U;
+        uint8_t flags = 0U;
+        uint16_t submsg_len = 0U;
+        (void)syn_cdr_read_u8(&r, &submsg_id);
+        (void)syn_cdr_read_u8(&r, &flags);
+        (void)syn_cdr_read_u16(&r, &submsg_len);
+
+        size_t submsg_start = r.pos;
+        if ((size_t)submsg_len > r.size - submsg_start) {
+            break;
+        }
+
+        size_t submsg_end = submsg_start + (size_t)submsg_len;
+        r.size = submsg_end;
+        xrce_dispatch_submessage(client, &r, submsg_id, submsg_end);
+        r.size = rx_len;
+        r.error = false;
+        size_t next_pos = (submsg_end < r.size) ? ((submsg_end + 3U) & ~(size_t)3U) : submsg_end;
+        r.pos = (next_pos <= r.size) ? next_pos : r.size;
+    }
+}
+
+/**
+ * @brief Step XRCE client once and report whether an inbound datagram was consumed.
+ * @param client          XRCE client instance.
+ * @param now_ms          Current system timestamp in milliseconds.
+ * @param out_rx_consumed [out] Optional flag set true if a non-empty datagram was read.
+ * @return SYN_OK on success, SYN_INVALID_PARAM on NULL client or transport.
+ */
+static SYN_Status xrce_client_step_ex(SYN_XRCE_Client *client, uint32_t now_ms,
+                                      bool *out_rx_consumed)
+{
+    if (out_rx_consumed != NULL) {
+        *out_rx_consumed = false;
+    }
     if (client == NULL || client->cfg.transport == NULL) {
         return SYN_INVALID_PARAM;
     }
@@ -767,74 +931,19 @@ SYN_Status syn_xrce_client_step(SYN_XRCE_Client *client, uint32_t now_ms)
     size_t rx_len = 0U;
     if (syn_transport_recv(client->cfg.transport, client->cfg.rx_buf, client->cfg.rx_buf_size,
                            &rx_len) &&
-        rx_len >= 4U) {
-        SYN_CDR_Reader r;
-        syn_cdr_reader_init(&r, client->cfg.rx_buf, rx_len);
-
-        uint8_t session_id = 0U;
-        uint8_t stream_id = 0U;
-        uint16_t seq_num = 0U;
-        (void)syn_cdr_read_u8(&r, &session_id);
-        (void)syn_cdr_read_u8(&r, &stream_id);
-        (void)syn_cdr_read_u16(&r, &seq_num);
-
-        if (session_id == 0x00U || session_id >= 0x80U) {
-            uint32_t client_key = 0U;
-            (void)syn_cdr_read_u32(&r, &client_key);
+        rx_len > 0U) {
+        if (out_rx_consumed != NULL) {
+            *out_rx_consumed = true;
         }
-
-        /* Parse Submessages in payload */
-        while (r.pos + 4U <= r.size && !r.error) {
-            uint8_t submsg_id = 0U;
-            uint8_t flags = 0U;
-            uint16_t submsg_len = 0U;
-            (void)syn_cdr_read_u8(&r, &submsg_id);
-            (void)syn_cdr_read_u8(&r, &flags);
-            (void)syn_cdr_read_u16(&r, &submsg_len);
-
-            size_t submsg_start = r.pos;
-
-            if (submsg_id == SYN_XRCE_SUBMSG_STATUS) {
-                uint16_t req_id = 0U;
-                uint16_t obj_id = 0U;
-                uint8_t status = 0U;
-                uint8_t impl_status = 0U;
-                (void)syn_cdr_read_u16(&r, &req_id);
-                (void)syn_cdr_read_u16(&r, &obj_id);
-                (void)syn_cdr_read_u8(&r, &status);
-                (void)syn_cdr_read_u8(&r, &impl_status);
-
-                if (client->state == SYN_XRCE_STATE_CONNECTING && status == SYN_XRCE_STATUS_OK) {
-                    client->state = SYN_XRCE_STATE_CONNECTED;
-                }
-
-                if (client->cfg.on_status != NULL) {
-                    client->cfg.on_status(req_id, status, client->cfg.user_data);
-                }
-            } else if (submsg_id == SYN_XRCE_SUBMSG_DATA) {
-                uint16_t req_id = 0U;
-                uint16_t obj_id = 0U;
-                uint8_t data_fmt = 0U;
-                (void)syn_cdr_read_u16(&r, &req_id);
-                (void)syn_cdr_read_u16(&r, &obj_id);
-                (void)syn_cdr_read_u8(&r, &data_fmt);
-
-                size_t pld_len = (r.size > r.pos) ? r.size - r.pos : 0U;
-                if (client->cfg.on_data != NULL && pld_len > 0U) {
-                    client->cfg.on_data(obj_id, &r.data[r.pos], pld_len, client->cfg.user_data);
-                }
-            } else {
-                /* Skip other submessages */
-            }
-
-            r.pos = submsg_start + submsg_len;
+        if (rx_len >= 4U) {
+            xrce_parse_rx_frame(client, rx_len);
         }
     }
 
     /* 2. Check periodic heartbeat / keep-alive */
     if (client->state == SYN_XRCE_STATE_CONNECTED &&
-        (now_ms - client->last_heartbeat_ms >= client->cfg.heartbeat_period_ms ||
-         client->last_heartbeat_ms == 0U)) {
+        (!client->heartbeat_sent ||
+         (now_ms - client->last_heartbeat_ms) >= client->cfg.heartbeat_period_ms)) {
         SYN_CDR_Writer w;
         syn_cdr_writer_init(&w, client->cfg.tx_buf, client->cfg.tx_buf_size);
 
@@ -850,16 +959,22 @@ SYN_Status syn_xrce_client_step(SYN_XRCE_Client *client, uint32_t now_ms)
         if (!w.error) {
             (void)syn_transport_send(client->cfg.transport, w.data, w.pos);
             client->last_heartbeat_ms = now_ms;
+            client->heartbeat_sent = true;
         }
     }
 
     return SYN_OK;
 }
 
+SYN_Status syn_xrce_client_step(SYN_XRCE_Client *client, uint32_t now_ms)
+{
+    return xrce_client_step_ex(client, now_ms, NULL);
+}
+
 SYN_PT_Status syn_xrce_client_pt(SYN_PT *pt, SYN_Task *task)
 {
     if (pt == NULL || task == NULL || task->user_data == NULL) {
-        return PT_ENDED;
+        return PT_EXITED;
     }
 
     SYN_XRCE_Client *client = (SYN_XRCE_Client *)task->user_data;
@@ -867,11 +982,18 @@ SYN_PT_Status syn_xrce_client_pt(SYN_PT *pt, SYN_Task *task)
     PT_BEGIN(pt);
 
     for (;;) {
+        bool rx_consumed = false;
         uint32_t now = syn_port_get_tick_ms();
-        if (syn_xrce_client_step(client, now) != SYN_OK) {
+        if (xrce_client_step_ex(client, now, &rx_consumed) != SYN_OK) {
             break;
         }
-        PT_YIELD(pt);
+        if (rx_consumed && client->cfg.transport != NULL &&
+            client->cfg.transport->has_data != NULL &&
+            syn_transport_has_data(client->cfg.transport)) {
+            PT_CONTINUE_IF_NEEDED(pt, task);
+        } else {
+            PT_PASS(pt);
+        }
     }
 
     PT_END(pt);

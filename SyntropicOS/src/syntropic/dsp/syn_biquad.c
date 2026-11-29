@@ -39,6 +39,23 @@ void syn_filter_biquad_reset(SYN_FilterBiquad *f)
     f->y2 = 0;
 }
 
+/**
+ * @brief Shift a Q32.32 accumulator to Q16.16 with signed 32-bit saturation.
+ * @param acc Signed 64-bit Q32.32 accumulator.
+ * @return Saturated Q16.16 sample in [INT32_MIN, INT32_MAX].
+ */
+static inline q16_t biquad_sat_q16(int64_t acc)
+{
+    int64_t shifted = acc >> 16;
+    if (shifted > (int64_t)INT32_MAX) {
+        return INT32_MAX;
+    }
+    if (shifted < (int64_t)INT32_MIN) {
+        return INT32_MIN;
+    }
+    return (q16_t)shifted;
+}
+
 q16_t syn_filter_biquad_update(SYN_FilterBiquad *f, q16_t sample)
 {
     SYN_ASSERT(f != NULL);
@@ -47,8 +64,8 @@ q16_t syn_filter_biquad_update(SYN_FilterBiquad *f, q16_t sample)
     int64_t acc = ((int64_t)f->b0 * sample) + ((int64_t)f->b1 * f->x1) + ((int64_t)f->b2 * f->x2) -
                   ((int64_t)f->a1 * f->y1) - ((int64_t)f->a2 * f->y2);
 
-    /* Shift back to Q16.16 */
-    q16_t output = (q16_t)(acc >> 16);
+    /* Shift back to Q16.16 with saturation */
+    q16_t output = biquad_sat_q16(acc);
 
     /* Update history */
     f->x2 = f->x1;
@@ -72,7 +89,7 @@ void syn_filter_biquad_process_block(SYN_FilterBiquad *f, const q16_t *in, q16_t
         q16_t sample = in[i];
         int64_t acc = ((int64_t)b0 * sample) + ((int64_t)b1 * x1) + ((int64_t)b2 * x2) -
                       ((int64_t)a1 * y1) - ((int64_t)a2 * y2);
-        q16_t output = (q16_t)(acc >> 16);
+        q16_t output = biquad_sat_q16(acc);
         x2 = x1;
         x1 = sample;
         y2 = y1;
@@ -86,13 +103,38 @@ void syn_filter_biquad_process_block(SYN_FilterBiquad *f, const q16_t *in, q16_t
     f->y2 = y2;
 }
 
+/**
+ * @brief Validate sample rate, clamp cutoff to (0, fs/2), and compute omega = 2*pi*fc/fs.
+ * @param f         Biquad filter instance (set to unity passthrough if fs <= 3).
+ * @param fc        Cutoff frequency in Q16.16 Hz.
+ * @param fs        Sample frequency in Q16.16 Hz.
+ * @param omega_out [out] Angular frequency omega in Q16.16 radians/sample.
+ * @return True if fs is valid and omega_out was populated, false if passthrough was set.
+ */
+static bool biquad_prepare_omega(SYN_FilterBiquad *f, q16_t fc, q16_t fs, q16_t *omega_out)
+{
+    if (fs <= 3) {
+        syn_filter_biquad_init(f, Q16_ONE, 0, 0, 0, 0);
+        return false;
+    }
+    q16_t nyq_max = (fs >> 1) - 1;
+    q16_t clamped_fc = fc;
+    if (clamped_fc < 1) {
+        clamped_fc = 1;
+    } else if (clamped_fc > nyq_max) {
+        clamped_fc = nyq_max;
+    }
+    *omega_out = (q16_t)(((int64_t)Q16_2_PI * (int64_t)clamped_fc) / (int64_t)fs);
+    return true;
+}
+
 void syn_filter_biquad_lowpass(SYN_FilterBiquad *f, q16_t fc, q16_t fs)
 {
     SYN_ASSERT(f != NULL);
-    SYN_ASSERT(fs > 0);
-
-    /* omega = 2 * PI * fc / fs */
-    q16_t omega = q16_div(q16_mul(Q16_2_PI, fc), fs);
+    q16_t omega = 0;
+    if (!biquad_prepare_omega(f, fc, fs, &omega)) {
+        return;
+    }
 
     q16_t sin_w = q16_sin(omega);
     q16_t cos_w = q16_cos(omega);
@@ -121,9 +163,10 @@ void syn_filter_biquad_lowpass(SYN_FilterBiquad *f, q16_t fc, q16_t fs)
 void syn_filter_biquad_highpass(SYN_FilterBiquad *f, q16_t fc, q16_t fs)
 {
     SYN_ASSERT(f != NULL);
-    SYN_ASSERT(fs > 0);
-
-    q16_t omega = q16_div(q16_mul(Q16_2_PI, fc), fs);
+    q16_t omega = 0;
+    if (!biquad_prepare_omega(f, fc, fs, &omega)) {
+        return;
+    }
     q16_t sin_w = q16_sin(omega);
     q16_t cos_w = q16_cos(omega);
 
@@ -148,31 +191,36 @@ void syn_filter_biquad_highpass(SYN_FilterBiquad *f, q16_t fc, q16_t fs)
     syn_filter_biquad_reset(f);
 }
 
+/**
+ * @brief Divide a 64-bit Q16.16 numerator by positive 64-bit Q16.16 a0 into Q16.16.
+ * @param num Numerator in Q16.16.
+ * @param a0  Positive denominator a0 (>= Q16_ONE) in Q16.16.
+ * @return Normalized Q16.16 coefficient.
+ */
+static inline q16_t biquad_div_a0(int64_t num, int64_t a0)
+{
+    return (q16_t)((num * (int64_t)Q16_ONE) / a0);
+}
+
 void syn_filter_biquad_bandpass(SYN_FilterBiquad *f, q16_t fc, q16_t fs, q16_t q)
 {
     SYN_ASSERT(f != NULL);
-    SYN_ASSERT(fs > 0);
     SYN_ASSERT(q > 0);
-
-    q16_t omega = q16_div(q16_mul(Q16_2_PI, fc), fs);
+    q16_t omega = 0;
+    if (!biquad_prepare_omega(f, fc, fs, &omega)) {
+        return;
+    }
     q16_t sin_w = q16_sin(omega);
     q16_t cos_w = q16_cos(omega);
 
-    /* alpha = sin(w) / (2*Q) */
-    q16_t alpha = q16_div(sin_w, q16_mul(Q16_FROM_INT(2), q));
+    int64_t alpha = ((int64_t)sin_w * (int64_t)Q16_ONE) / (2LL * (int64_t)q);
+    int64_t a0 = (int64_t)Q16_ONE + alpha;
 
-    q16_t a0 = Q16_ONE + alpha;
-    q16_t b0 = alpha; /* Peak gain = 1.0 */
-    q16_t b1 = 0;
-    q16_t b2 = -alpha;
-    q16_t a1 = -q16_mul(Q16_FROM_INT(2), cos_w);
-    q16_t a2 = Q16_ONE - alpha;
-
-    f->b0 = q16_div(b0, a0);
-    f->b1 = q16_div(b1, a0);
-    f->b2 = q16_div(b2, a0);
-    f->a1 = q16_div(a1, a0);
-    f->a2 = q16_div(a2, a0);
+    f->b0 = biquad_div_a0(alpha, a0);
+    f->b1 = 0;
+    f->b2 = -f->b0;
+    f->a1 = biquad_div_a0(-2LL * (int64_t)cos_w, a0);
+    f->a2 = biquad_div_a0((int64_t)Q16_ONE - alpha, a0);
 
     syn_filter_biquad_reset(f);
 }
@@ -180,28 +228,22 @@ void syn_filter_biquad_bandpass(SYN_FilterBiquad *f, q16_t fc, q16_t fs, q16_t q
 void syn_filter_biquad_notch(SYN_FilterBiquad *f, q16_t fc, q16_t fs, q16_t q)
 {
     SYN_ASSERT(f != NULL);
-    SYN_ASSERT(fs > 0);
     SYN_ASSERT(q > 0);
-
-    q16_t omega = q16_div(q16_mul(Q16_2_PI, fc), fs);
+    q16_t omega = 0;
+    if (!biquad_prepare_omega(f, fc, fs, &omega)) {
+        return;
+    }
     q16_t sin_w = q16_sin(omega);
     q16_t cos_w = q16_cos(omega);
 
-    /* alpha = sin(w) / (2*Q) */
-    q16_t alpha = q16_div(sin_w, q16_mul(Q16_FROM_INT(2), q));
+    int64_t alpha = ((int64_t)sin_w * (int64_t)Q16_ONE) / (2LL * (int64_t)q);
+    int64_t a0 = (int64_t)Q16_ONE + alpha;
 
-    q16_t a0 = Q16_ONE + alpha;
-    q16_t b0 = Q16_ONE;
-    q16_t b1 = -q16_mul(Q16_FROM_INT(2), cos_w);
-    q16_t b2 = Q16_ONE;
-    q16_t a1 = b1; /* Same as b1 for notch */
-    q16_t a2 = Q16_ONE - alpha;
-
-    f->b0 = q16_div(b0, a0);
-    f->b1 = q16_div(b1, a0);
-    f->b2 = q16_div(b2, a0);
-    f->a1 = q16_div(a1, a0);
-    f->a2 = q16_div(a2, a0);
+    f->b0 = biquad_div_a0((int64_t)Q16_ONE, a0);
+    f->b1 = biquad_div_a0(-2LL * (int64_t)cos_w, a0);
+    f->b2 = f->b0;
+    f->a1 = f->b1;
+    f->a2 = biquad_div_a0((int64_t)Q16_ONE - alpha, a0);
 
     syn_filter_biquad_reset(f);
 }
@@ -209,27 +251,22 @@ void syn_filter_biquad_notch(SYN_FilterBiquad *f, q16_t fc, q16_t fs, q16_t q)
 void syn_filter_biquad_allpass(SYN_FilterBiquad *f, q16_t fc, q16_t fs, q16_t q)
 {
     SYN_ASSERT(f != NULL);
-    SYN_ASSERT(fs > 0);
     SYN_ASSERT(q > 0);
-
-    q16_t omega = q16_div(q16_mul(Q16_2_PI, fc), fs);
+    q16_t omega = 0;
+    if (!biquad_prepare_omega(f, fc, fs, &omega)) {
+        return;
+    }
     q16_t sin_w = q16_sin(omega);
     q16_t cos_w = q16_cos(omega);
 
-    q16_t alpha = q16_div(sin_w, q16_mul(Q16_FROM_INT(2), q));
+    int64_t alpha = ((int64_t)sin_w * (int64_t)Q16_ONE) / (2LL * (int64_t)q);
+    int64_t a0 = (int64_t)Q16_ONE + alpha;
 
-    q16_t a0 = Q16_ONE + alpha;
-    q16_t b0 = Q16_ONE - alpha;
-    q16_t b1 = -q16_mul(Q16_FROM_INT(2), cos_w);
-    q16_t b2 = Q16_ONE + alpha;
-    q16_t a1 = b1;
-    q16_t a2 = Q16_ONE - alpha;
-
-    f->b0 = q16_div(b0, a0);
-    f->b1 = q16_div(b1, a0);
-    f->b2 = q16_div(b2, a0);
-    f->a1 = q16_div(a1, a0);
-    f->a2 = q16_div(a2, a0);
+    f->b0 = biquad_div_a0((int64_t)Q16_ONE - alpha, a0);
+    f->b1 = biquad_div_a0(-2LL * (int64_t)cos_w, a0);
+    f->b2 = Q16_ONE;
+    f->a1 = f->b1;
+    f->a2 = f->b0;
 
     syn_filter_biquad_reset(f);
 }
@@ -237,35 +274,33 @@ void syn_filter_biquad_allpass(SYN_FilterBiquad *f, q16_t fc, q16_t fs, q16_t q)
 void syn_filter_biquad_peaking_eq(SYN_FilterBiquad *f, q16_t fc, q16_t fs, q16_t gain_db, q16_t q)
 {
     SYN_ASSERT(f != NULL);
-    SYN_ASSERT(fs > 0);
     SYN_ASSERT(q > 0);
-
-    q16_t omega = q16_div(q16_mul(Q16_2_PI, fc), fs);
+    q16_t omega = 0;
+    if (!biquad_prepare_omega(f, fc, fs, &omega)) {
+        return;
+    }
     q16_t sin_w = q16_sin(omega);
     q16_t cos_w = q16_cos(omega);
 
-    /* A = 10^(gain_db / 40) ≈ 1 + gain_db / 35 (fixed-point linear approximation) */
-    q16_t a_gain = Q16_ONE + q16_div(gain_db, Q16_FROM_INT(35));
-    if (a_gain < Q16_FROM_FRAC(1, 10)) {
-        a_gain = Q16_FROM_FRAC(1, 10);
+    /* A = 10^(gain_db / 40) ≈ 1 + gain_db / 35 (clamped to [0.1, 64.0]) */
+    int64_t a_gain =
+        (int64_t)Q16_ONE + (((int64_t)gain_db * (int64_t)Q16_ONE) / (int64_t)Q16_FROM_INT(35));
+    if (a_gain < (int64_t)Q16_FROM_FRAC(1, 10)) {
+        a_gain = (int64_t)Q16_FROM_FRAC(1, 10);
+    } else if (a_gain > (int64_t)Q16_FROM_INT(64)) {
+        a_gain = (int64_t)Q16_FROM_INT(64);
     }
 
-    q16_t alpha = q16_div(sin_w, q16_mul(Q16_FROM_INT(2), q));
-    q16_t alpha_a = q16_mul(alpha, a_gain);
-    q16_t alpha_div_a = q16_div(alpha, a_gain);
+    int64_t alpha = ((int64_t)sin_w * (int64_t)Q16_ONE) / (2LL * (int64_t)q);
+    int64_t alpha_a = (alpha * a_gain) >> Q16_SHIFT;
+    int64_t alpha_div_a = (alpha * (int64_t)Q16_ONE) / a_gain;
+    int64_t a0 = (int64_t)Q16_ONE + alpha_div_a;
 
-    q16_t a0 = Q16_ONE + alpha_div_a;
-    q16_t b0 = Q16_ONE + alpha_a;
-    q16_t b1 = -q16_mul(Q16_FROM_INT(2), cos_w);
-    q16_t b2 = Q16_ONE - alpha_a;
-    q16_t a1 = b1;
-    q16_t a2 = Q16_ONE - alpha_div_a;
-
-    f->b0 = q16_div(b0, a0);
-    f->b1 = q16_div(b1, a0);
-    f->b2 = q16_div(b2, a0);
-    f->a1 = q16_div(a1, a0);
-    f->a2 = q16_div(a2, a0);
+    f->b0 = biquad_div_a0((int64_t)Q16_ONE + alpha_a, a0);
+    f->b1 = biquad_div_a0(-2LL * (int64_t)cos_w, a0);
+    f->b2 = biquad_div_a0((int64_t)Q16_ONE - alpha_a, a0);
+    f->a1 = f->b1;
+    f->a2 = biquad_div_a0((int64_t)Q16_ONE - alpha_div_a, a0);
 
     syn_filter_biquad_reset(f);
 }

@@ -1,6 +1,6 @@
 /**
  * @file syn_msp.h
- * @brief Zero-Heap MSP (MultiWii Serial Protocol v1/v2) Encoder & Decoder.
+ * @brief Zero-Heap MSP v1 (MultiWii Serial Protocol v1) Encoder & Decoder.
  *
  * MSP Specifications:
  * - Frame Format: `$M` + [Direction] + [Size] + [Command] + [Payload...] + [Checksum]
@@ -17,15 +17,15 @@
 #ifndef SYN_MSP_H
 #define SYN_MSP_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #include "syntropic/common/syn_defs.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define SYN_MSP_MAX_PAYLOAD 64U /**< Maximum MSP v1 payload byte length */
 #define SYN_MSP_HEADER_CHAR '$' /**< MSP preamble start character '$' */

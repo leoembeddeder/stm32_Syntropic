@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,6 +29,10 @@ extern "C" {
 
 #ifndef SYN_TCP_BUF_SIZE
 #define SYN_TCP_BUF_SIZE 512 /**< TCP RX/TX internal payload buffer size in bytes */
+#endif
+
+#ifndef SYN_TCP_SYN_TIMEOUT_MS
+#define SYN_TCP_SYN_TIMEOUT_MS 3000U /**< Half-open SYN_RCVD slot reclamation timeout in ms */
 #endif
 
 /** TCP Header Flags */
@@ -75,8 +80,9 @@ typedef struct SYN_TcpConn {
     uint16_t remote_port;  /**< Remote peer port. */
     uint8_t remote_mac[6]; /**< Remote peer Ethernet MAC address. */
 
-    uint32_t seq_nxt; /**< Next sequence number to send. */
-    uint32_t ack_nxt; /**< Expected next sequence number to receive. */
+    uint32_t seq_nxt;     /**< Next sequence number to send. */
+    uint32_t ack_nxt;     /**< Expected next sequence number to receive. */
+    uint32_t syn_rcvd_ms; /**< Tick timestamp when connection entered SYN_TCP_SYN_RCVD. */
 
     uint8_t rx_buf[SYN_TCP_BUF_SIZE]; /**< Receive data buffer. */
     uint16_t rx_len;                  /**< Length of buffered receive bytes. */
@@ -90,9 +96,12 @@ typedef struct SYN_TcpConn {
 /* ── TCP Stack Container ───────────────────────────────────────────────── */
 
 /** @brief Top-level TCP stack instance container. */
-typedef struct {
-    SYN_ETH *eth;                         /**< Associated Ethernet interface instance. */
-    SYN_TcpConn conns[SYN_TCP_MAX_CONNS]; /**< Array of managed TCP connections. */
+typedef struct SYN_TCP {
+    SYN_ETH *eth;                             /**< Associated Ethernet interface instance. */
+    SYN_TcpConn conns[SYN_TCP_MAX_CONNS];     /**< Array of managed TCP connections. */
+    uint16_t listen_ports[SYN_TCP_MAX_CONNS]; /**< Per-slot passive listener ports. */
+    bool listening;                           /**< True if passive listener is active. */
+    uint16_t listen_port; /**< Most recently configured passive listener port. */
 } SYN_TCP;
 
 /* ── Functions ─────────────────────────────────────────────────────────── */
@@ -114,13 +123,21 @@ SYN_Status syn_tcp_init(SYN_TCP *tcp, SYN_ETH *eth);
 SYN_Status syn_tcp_listen(SYN_TCP *tcp, uint16_t port);
 
 /**
+ * @brief Close a TCP connection and re-arm passive listener if configured.
+ * @param tcp  Pointer to TCP stack container.
+ * @param conn Pointer to TCP connection slot.
+ * @return SYN_OK on success, SYN_INVALID_PARAM on NULL pointer.
+ */
+SYN_Status syn_tcp_close(SYN_TCP *tcp, SYN_TcpConn *conn);
+
+/**
  * @brief Process incoming TCP IPv4 segment.
  * @param tcp       Pointer to TCP stack container.
- * @param ip_packet Pointer to raw IPv4 packet.
- * @param len       IPv4 packet byte length.
- * @param tx_out    Output buffer for immediate TCP reply segment if generated.
- * @param tx_len    Pointer to receive output segment byte length.
- * @return SYN_OK on success.
+ * @param ip_packet Pointer to raw Ethernet II + IPv4 + TCP frame.
+ * @param len       Frame byte length (>= 54 bytes).
+ * @param tx_out    Output buffer for immediate TCP reply/RST frame (at least 54 bytes).
+ * @param tx_len    Pointer to receive output frame byte length (0 if none generated).
+ * @return SYN_OK on matched segment processing, SYN_ERROR on invalid/unmatched segment.
  */
 SYN_Status syn_tcp_process_packet(SYN_TCP *tcp, const uint8_t *ip_packet, size_t len,
                                   uint8_t *tx_out, size_t *tx_len);
@@ -138,6 +155,50 @@ uint16_t syn_tcp_checksum(uint32_t src_ip, uint32_t dst_ip, const uint8_t *tcp_s
 /* ── Task Blocking Macros ───────────────────────────────────────────────── */
 
 /**
+ * @brief Validate pointer arguments for PT_TCP_BLOCK_READ without triggering -Waddress.
+ * @param pt         Protothread state pointer.
+ * @param task       Task instance pointer.
+ * @param conn       TCP connection pointer.
+ * @param buf        Destination read buffer pointer.
+ * @param bytes_read Output byte count pointer.
+ * @return true if all pointers are non-NULL, false otherwise (reinitializing pt if non-NULL).
+ */
+static inline bool syn_tcp_pt_args_valid(SYN_PT *pt, const SYN_Task *task, const SYN_TcpConn *conn,
+                                         const void *buf, const size_t *bytes_read)
+{
+    if (pt == NULL || task == NULL || conn == NULL || buf == NULL || bytes_read == NULL) {
+        if (pt != NULL) {
+            PT_INIT(pt);
+        }
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Drain up to @p max_len received payload bytes from a woken TCP connection.
+ * @param conn       TCP connection pointer.
+ * @param buf        Destination read buffer pointer.
+ * @param max_len    Maximum bytes to copy into @p buf.
+ * @param bytes_read Output byte count pointer (set to 0 if connection closed or empty).
+ */
+static inline void syn_tcp_pt_recv(SYN_TcpConn *conn, void *buf, size_t max_len, size_t *bytes_read)
+{
+    conn->blocked_task = NULL;
+    if (conn->rx_len > 0U) {
+        size_t n = (conn->rx_len < max_len) ? conn->rx_len : max_len;
+        if (n > 0U) {
+            memcpy(buf, conn->rx_buf, n);
+            memmove(conn->rx_buf, conn->rx_buf + n, conn->rx_len - n);
+            conn->rx_len -= (uint16_t)n;
+        }
+        *bytes_read = n;
+    } else {
+        *bytes_read = 0U;
+    }
+}
+
+/**
  * @brief Protothread helper macro to block task until TCP data is available.
  * @param pt         Protothread state.
  * @param task       Task instance.
@@ -146,19 +207,30 @@ uint16_t syn_tcp_checksum(uint32_t src_ip, uint32_t dst_ip, const uint8_t *tcp_s
  * @param max_len    Maximum bytes to read.
  * @param bytes_read Output variable receiving count of read bytes.
  */
-#define PT_TCP_BLOCK_READ(pt, task, conn, buf, max_len, bytes_read)                               \
-    do {                                                                                          \
-        (conn)->blocked_task = (task);                                                            \
-        PT_BLOCK_CONDITION(pt, task, (conn)->rx_len > 0 || (conn)->state != SYN_TCP_ESTABLISHED); \
-        if ((conn)->rx_len > 0) {                                                                 \
-            size_t _n = ((conn)->rx_len < (max_len)) ? (conn)->rx_len : (max_len);                \
-            memcpy((buf), (conn)->rx_buf, _n);                                                    \
-            memmove((conn)->rx_buf, (conn)->rx_buf + _n, (conn)->rx_len - _n);                    \
-            (conn)->rx_len -= _n;                                                                 \
-            *(bytes_read) = _n;                                                                   \
-        } else {                                                                                  \
-            *(bytes_read) = 0;                                                                    \
-        }                                                                                         \
+#define PT_TCP_BLOCK_READ(pt, task, conn, buf, max_len, bytes_read)                  \
+    do {                                                                             \
+        while (1) {                                                                  \
+            if (!syn_tcp_pt_args_valid((pt), (task), (conn), (buf), (bytes_read))) { \
+                return PT_EXITED;                                                    \
+            }                                                                        \
+            (conn)->blocked_task = (task);                                           \
+            syn_port_enter_critical();                                               \
+            if ((task)->state == (uint8_t)SYN_TASK_READY) {                          \
+                (task)->state = (uint8_t)SYN_TASK_BLOCKED;                           \
+                SYN_PT_STATE_BARRIER();                                              \
+            }                                                                        \
+            syn_port_exit_critical();                                                \
+            if ((conn)->rx_len > 0U || (conn)->state != SYN_TCP_ESTABLISHED) {       \
+                syn_port_enter_critical();                                           \
+                if ((task)->state == (uint8_t)SYN_TASK_BLOCKED) {                    \
+                    (task)->state = (uint8_t)SYN_TASK_READY;                         \
+                }                                                                    \
+                syn_port_exit_critical();                                            \
+                break;                                                               \
+            }                                                                        \
+            PT_PASS(pt);                                                             \
+        }                                                                            \
+        syn_tcp_pt_recv((conn), (buf), (max_len), (bytes_read));                     \
     } while (0)
 
 #ifdef __cplusplus

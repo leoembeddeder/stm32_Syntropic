@@ -2,8 +2,12 @@
  * @file syn_aes.h
  * @brief Unified AES cipher engine (128/192/256-bit keys, ECB, CBC, CTR, and GCM AEAD).
  *
- * Zero-heap, constant-time implementation supporting AES-128, AES-192, and AES-256
- * with configurable compile-time memory footprint guardrails.
+ * Zero-heap implementation supporting AES-128, AES-192, and AES-256 with configurable
+ * compile-time memory footprint guardrails. Software rounds use a constant-time
+ * bitsliced Boyar-Peralta S-box circuit on non-AVR targets (cache-timing immune on cores
+ * with data/flash caches). On AVR (__AVR__), single-cycle SRAM/Flash PROGMEM tables are
+ * retained to protect constrained Uno flash budgets. Optional SYN_USE_PORT_AES hardware
+ * acceleration offload supported.
  * @ingroup syn_crypto
  */
 
@@ -68,10 +72,10 @@ extern "C" {
 
 #ifndef SYN_AES_GCM_TABLE
 /**
- * @brief GCM GHASH acceleration table strategy.
- * 0 = bit-by-bit Shoup (0 bytes table, low footprint),
- * 4 = 4-bit nibble table (256 bytes per GCM context),
- * 8 = 8-bit byte table (4096 bytes per GCM context).
+ * @brief GCM GHASH acceleration table reservation knob.
+ * 0 = bit-by-bit GHASH (0 bytes table, default),
+ * 4 = reserve 4-bit nibble table (256 bytes per GCM context; unused by software GHASH),
+ * 8 = reserve 8-bit byte table (4096 bytes per GCM context; unused by software GHASH).
  */
 #define SYN_AES_GCM_TABLE 0
 #endif
@@ -102,8 +106,16 @@ extern "C" {
  * @brief AES context containing expanded round keys.
  */
 typedef struct {
+#if defined(__AVR__)
     uint8_t round_keys[SYN_AES_MAX_EXPANDED_KEY]; /**< Expanded round key schedule */
     uint8_t nr;                                   /**< Number of rounds (10, 12, or 14) */
+#else
+    uint16_t rk_slice[SYN_AES_MAX_ROUNDS + 1U][8]; /**< Bitsliced round keys */
+#if defined(SYN_USE_PORT_AES) && SYN_USE_PORT_AES
+    uint8_t round_keys[SYN_AES_MAX_KEY_BITS / 8U]; /**< Raw cipher key for hardware port */
+#endif
+    uint8_t nr; /**< Number of rounds (10, 12, or 14) */
+#endif
 } SYN_AES_Context;
 
 /**
@@ -159,11 +171,14 @@ SYN_Status syn_aes_cbc_encrypt(const SYN_AES_Context *ctx, const uint8_t iv[SYN_
 /**
  * @brief Decrypt data using AES-CBC with PKCS#7 unpadding.
  *
+ * @note @p out must not alias @p in. On invalid PKCS#7 padding, @p out is zeroized
+ *       across all decrypted blocks before returning SYN_INVALID_PARAM.
+ *
  * @param[in]  ctx          Initialized AES context.
  * @param[in]  iv           16-byte initialization vector.
  * @param[in]  in           Ciphertext buffer (must be non-empty multiple of 16 bytes).
  * @param[in]  in_len       Ciphertext length in bytes.
- * @param[out] out          Plaintext output buffer.
+ * @param[out] out          Plaintext output buffer (must not alias @p in).
  * @param[in]  out_capacity Capacity of plaintext output buffer.
  * @param[out] out_len      Number of plaintext bytes written.
  * @return SYN_OK on success, or SYN_INVALID_PARAM on invalid padding or parameters.
@@ -196,10 +211,14 @@ SYN_Status syn_aes_ctr(const SYN_AES_Context *ctx, const uint8_t nonce[SYN_AES_B
 typedef struct {
     SYN_AES_Context aes;           /**< Base AES cipher context */
     uint8_t h[SYN_AES_BLOCK_SIZE]; /**< GHASH subkey H = AES(K, 0) */
+    uint32_t h_rev[4];             /**< Bit-reversed GHASH subkey words for fast multiplication */
+#if defined(SYN_USE_PORT_AES) && SYN_USE_PORT_AES
+    bool hw_ghash; /**< True if port hardware GHASH offload is active */
+#endif
 #if (SYN_AES_GCM_TABLE == 4)
-    uint8_t htable[16][SYN_AES_BLOCK_SIZE]; /**< 4-bit GHASH lookup table (256 bytes) */
+    uint8_t htable[16][SYN_AES_BLOCK_SIZE]; /**< Reserved 4-bit GHASH table (unused in SW) */
 #elif (SYN_AES_GCM_TABLE == 8)
-    uint8_t htable[256][SYN_AES_BLOCK_SIZE]; /**< 8-bit GHASH lookup table (4096 bytes) */
+    uint8_t htable[256][SYN_AES_BLOCK_SIZE]; /**< Reserved 8-bit GHASH table (unused in SW) */
 #endif
 } SYN_AES_GCM_Context;
 
@@ -236,7 +255,7 @@ SYN_Status syn_aes_gcm_encrypt(const SYN_AES_GCM_Context *ctx, const uint8_t *no
  * @brief AES-GCM authenticated decryption and tag verification (NIST SP 800-38D).
  *
  * Decrypts ciphertext and verifies the authentication tag in constant time.
- * If authentication fails, plaintext output is zeroed and SYN_AUTH_FAILED is returned.
+ * If authentication fails, plaintext output is zeroed (when out != in) and SYN_ERROR is returned.
  *
  * @param[in]  ctx       Initialized AES-GCM context.
  * @param[in]  nonce     Initialization vector / nonce buffer.

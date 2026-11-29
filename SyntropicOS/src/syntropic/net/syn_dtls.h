@@ -15,20 +15,28 @@
 #ifndef SYN_DTLS_H
 #define SYN_DTLS_H
 
-#if __has_include("syn_config.h")
-#include "syn_config.h"
+#include "syntropic/common/syn_defs.h"
+#include "syntropic/net/syn_tls.h"
+
+#if (!defined(SYN_USE_DTLS) || SYN_USE_DTLS) && SYN_TLS_ENABLED
+/** @brief Non-zero when DTLS 1.3 and required TLS/crypto dependencies are enabled. */
+#define SYN_DTLS_ENABLED 1
+#else
+/** @brief Non-zero when DTLS 1.3 and required TLS/crypto dependencies are enabled. */
+#define SYN_DTLS_ENABLED 0
 #endif
 
-#if !defined(SYN_USE_DTLS) || SYN_USE_DTLS
+#if SYN_DTLS_ENABLED
 
 #include "syntropic/crypto/syn_aes.h"
 #include "syntropic/crypto/syn_chacha20poly1305.h"
+#include "syntropic/crypto/syn_ed25519.h"
 #include "syntropic/crypto/syn_hkdf.h"
+#include "syntropic/crypto/syn_p256.h"
 #include "syntropic/crypto/syn_sha256.h"
 #include "syntropic/crypto/syn_sha512.h"
 #include "syntropic/crypto/syn_x25519.h"
 #include "syntropic/crypto/syn_x509.h"
-#include "syntropic/net/syn_tls.h"
 #include "syntropic/net/syn_transport.h"
 #include "syntropic/pt/syn_pt.h"
 #include "syntropic/sched/syn_task.h"
@@ -106,6 +114,7 @@ typedef struct {
 typedef struct {
     SYN_DTLS_AuthMode mode;            /**< PSK, RPK, X.509, or mTLS */
     SYN_DTLS_CipherSuite cipher_suite; /**< Selected cipher suite */
+    bool is_server;                    /**< true for server endpoint, false for client (default) */
     const char *server_name;           /**< SNI hostname (optional) */
 
     /* PSK configuration */
@@ -120,9 +129,11 @@ typedef struct {
 
     /* X.509 & mTLS configuration */
     const SYN_X509_Cert *root_ca;   /**< Trusted Root CA cert */
-    const uint8_t *client_cert_der; /**< Client certificate DER */
-    size_t client_cert_len;         /**< Client certificate length */
-    const uint8_t *client_privkey;  /**< Client private key (32 bytes) */
+    const uint8_t *peer_cert_der;   /**< Peer certificate DER */
+    size_t peer_cert_len;           /**< Peer certificate length */
+    const uint8_t *client_cert_der; /**< Local certificate DER (mTLS client or X.509 server) */
+    size_t client_cert_len;         /**< Local certificate length */
+    const uint8_t *client_privkey;  /**< Local private key (32 bytes) */
 } SYN_DTLS_Config;
 
 /** DTLS 1.3 Engine Context (Caller-owned, zero-heap). */
@@ -138,12 +149,19 @@ typedef struct {
     size_t tx_buf_size; /**< TX buffer capacity */
 
     /* Protothread state */
-    SYN_PT pt; /**< Non-blocking task state */
+    SYN_PT pt;        /**< Non-blocking task state */
+    SYN_PT hs_pt;     /**< Cooperative handshake driver continuation */
+    SYN_PT flight_pt; /**< Active per-flight coroutine continuation */
+    SYN_PT sub_pt;    /**< Credential / CertificateVerify sub-coroutine continuation */
+    SYN_PT crypto_pt; /**< Asymmetric primitive coroutine continuation */
 
     /* Cryptographic secrets & keys */
-    uint8_t master_secret[SYN_DTLS_SECRET_LEN];     /**< Derived DTLS 1.3 master secret */
-    uint8_t client_app_secret[SYN_DTLS_SECRET_LEN]; /**< Client application traffic secret */
-    uint8_t server_app_secret[SYN_DTLS_SECRET_LEN]; /**< Server application traffic secret */
+    uint8_t client_handshake_secret[SYN_DTLS_SECRET_LEN]; /**< Client handshake secret */
+    uint8_t server_handshake_secret[SYN_DTLS_SECRET_LEN]; /**< Server handshake secret */
+    uint8_t master_secret[SYN_DTLS_SECRET_LEN];           /**< Derived DTLS 1.3 master secret */
+    uint8_t client_app_secret[SYN_DTLS_SECRET_LEN];       /**< Client application traffic secret */
+    uint8_t server_app_secret[SYN_DTLS_SECRET_LEN];       /**< Server application traffic secret */
+    uint8_t transcript_digest[SYN_DTLS_SECRET_LEN];       /**< Chained handshake transcript hash */
 
     /* Cached record traffic keys & IVs */
     uint8_t client_app_key[SYN_DTLS_SECRET_LEN]; /**< Client record encryption key */
@@ -163,10 +181,37 @@ typedef struct {
     uint8_t ecdhe_priv[32];     /**< Local ephemeral ECDHE private key */
     uint8_t ecdhe_pub[32];      /**< Local ephemeral ECDHE public key */
     uint8_t peer_ecdhe_pub[32]; /**< Peer ephemeral ECDHE public key */
+    uint8_t client_random[32];  /**< ClientHello 32-byte random */
+    uint8_t server_random[32];  /**< ServerHello 32-byte random */
 
-    /* Single-record RX buffer */
-    uint8_t app_rx_buf[SYN_DTLS_RECORD_MAX_PAYLOAD]; /**< Decrypted payload cache */
-    size_t app_rx_len;                               /**< Decrypted payload length */
+    /** @brief Cooperative handshake sub-stage tracking across slices. */
+    struct {
+        uint8_t cv_msg[146];                        /**< Formatted CertificateVerify payload */
+        uint8_t pub_cache[SYN_X509_PUBKEY_MAX_LEN]; /**< Cached local/peer public key bytes */
+        uint8_t peer_pub[SYN_X509_PUBKEY_MAX_LEN];  /**< Validated peer X.509 public key */
+        uint8_t tr_cand[SYN_DTLS_SECRET_LEN];       /**< Candidate transcript for UDP Flight 3 */
+        uint8_t ks_salt[SYN_DTLS_SECRET_LEN];       /**< Staged HKDF salt / derived secret */
+        uint8_t ks_prk[SYN_DTLS_SECRET_LEN];        /**< Staged HKDF PRK across slices */
+        uint8_t ecdhe_secret[32];                   /**< Staged X25519 shared secret for HKDF */
+        uint8_t pub_cache_len;                      /**< Byte length of pub_cache */
+        uint8_t peer_pub_len;                       /**< Byte length of peer_pub */
+        SYN_X509_Algo cv_algo;                      /**< Active CertificateVerify algorithm */
+        SYN_X509_Algo peer_algo;                    /**< Validated peer X.509 key algorithm */
+        bool crypto_ok;                             /**< Persistent child crypto outcome flag */
+        bool peer_auth_verified;                    /**< True once peer X.509/auth check done */
+    } hs_work;                                      /**< Handshake staging state */
+
+    /** @brief Transient cryptographic scratchpad keeping stack frames within 256B. */
+    union {
+        SYN_AES_GCM_Context gcm; /**< AES-GCM scratch context */
+        SYN_AES_Context aes;     /**< AES-CCM scratch context */
+        SYN_SHA512 sha512;       /**< SHA-384 transcript scratch */
+        SYN_SHA256 sha256;       /**< SHA-256 transcript scratch */
+        SYN_X25519_Ctx x25519;   /**< Resumable X25519 ECDHE context */
+        SYN_P256_Ctx p256;       /**< Resumable P-256 ECDSA sign/verify context */
+        SYN_Ed25519_Ctx ed25519; /**< Resumable Ed25519 pubkey/sign/verify context */
+        SYN_X509_VerifyCtx x509; /**< Resumable X.509 signature verification context */
+    } crypto_scratch;            /**< Shared cipher/hash/asymmetric scratch storage */
 } SYN_DTLS_Context;
 
 /* ── API ────────────────────────────────────────────────────────────────── */
@@ -189,6 +234,11 @@ void syn_dtls_replay_update(SYN_DTLS_ReplayWindow *win, uint64_t seq);
 /**
  * @brief Initialize DTLS 1.3 engine context with caller-allocated memory.
  *
+ * Minimum buffer capacity (`rx_buf_size` and `tx_buf_size`):
+ * - `140` bytes in PSK mode (`SYN_DTLS_AUTH_MODE_PSK`)
+ * - `184` bytes in RPK / X.509 / mTLS modes with SHA-256 cipher suites
+ * - `200` bytes in RPK / X.509 / mTLS modes with `SYN_DTLS_CIPHER_SUITE_AES_256_GCM_SHA384`
+ *
  * @param ctx         Context to initialize.
  * @param config      Engine configuration.
  * @param transport   Underlying transport (UDP, Socket, Serial).
@@ -196,10 +246,18 @@ void syn_dtls_replay_update(SYN_DTLS_ReplayWindow *win, uint64_t seq);
  * @param rx_buf_size Size of rx_buf in bytes.
  * @param tx_buf      Caller-allocated buffer for outgoing datagrams.
  * @param tx_buf_size Size of tx_buf in bytes.
- * @return true on success, false on invalid parameters.
+ * @return true on success, false on invalid parameters or insufficient buffer size.
  */
 bool syn_dtls_init(SYN_DTLS_Context *ctx, const SYN_DTLS_Config *config, SYN_Transport *transport,
                    uint8_t *rx_buf, size_t rx_buf_size, uint8_t *tx_buf, size_t tx_buf_size);
+
+/**
+ * @brief Cooperative DTLS 1.3 handshake protothread (< 750 us per slice on 25 MHz Cortex-M4).
+ * @param pt  Handshake protothread control block (typically `&ctx->hs_pt`).
+ * @param ctx Initialized DTLS context.
+ * @return PT_MORE mid-flight, PT_IDLE awaiting RX, PT_ENDED when established, or PT_EXITED.
+ */
+SYN_PT_Status syn_dtls_handshake_pt(SYN_PT *pt, SYN_DTLS_Context *ctx);
 
 /**
  * @brief Execute DTLS 1.3 handshake.
@@ -246,6 +304,6 @@ void syn_dtls_bind_transport(SYN_DTLS_Context *dtls_ctx, SYN_Transport *tr_out);
 }
 #endif
 
-#endif /* SYN_USE_DTLS */
+#endif /* SYN_DTLS_ENABLED */
 
 #endif /* SYN_DTLS_H */

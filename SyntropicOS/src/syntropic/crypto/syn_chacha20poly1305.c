@@ -21,6 +21,19 @@
 /* ── Helpers ────────────────────────────────────────────────────────────── */
 
 /**
+ * @brief Zeroize sensitive stack buffers without compiler dead-store elimination.
+ * @param v Buffer pointer.
+ * @param n Number of bytes to zeroize.
+ */
+static void syn_secure_zero(void *v, size_t n)
+{
+    volatile uint8_t *p = (volatile uint8_t *)v;
+    while (n-- > 0U) {
+        *p++ = 0U;
+    }
+}
+
+/**
  * @brief Load 32-bit little-endian word from buffer.
  * @param p Pointer to source byte buffer.
  * @return Decoded 32-bit word.
@@ -148,7 +161,12 @@ static void chacha20_init(uint32_t state[16], const uint8_t key[32], const uint8
 void syn_chacha20_block(const uint8_t key[32], const uint8_t nonce[12], uint32_t counter,
                         uint8_t out[64])
 {
-    uint32_t state[16], block[16];
+    if (key == NULL || nonce == NULL || out == NULL) {
+        return;
+    }
+
+    uint32_t state[16];
+    uint32_t block[16];
     int i;
 
     chacha20_init(state, key, nonce, counter);
@@ -157,29 +175,46 @@ void syn_chacha20_block(const uint8_t key[32], const uint8_t nonce[12], uint32_t
     for (i = 0; i < 16; i++) {
         store32_le(out + i * 4, block[i]);
     }
+    syn_secure_zero(state, sizeof(state));
+    syn_secure_zero(block, sizeof(block));
 }
 
 void syn_chacha20_xor(const uint8_t key[32], const uint8_t nonce[12], uint32_t counter,
                       const uint8_t *in, size_t len, uint8_t *out)
 {
-    uint32_t state[16], block[16];
+    if (key == NULL || nonce == NULL || (len > 0U && (in == NULL || out == NULL))) {
+        return;
+    }
+
+    if (len == 0U) {
+        return;
+    }
+
+    uint64_t blocks = ((uint64_t)len - 1ULL) / 64ULL;
+    uint64_t max_blocks = (uint64_t)((uint32_t)0xFFFFFFFFUL - counter);
+    if (blocks > max_blocks) {
+        return;
+    }
+
+    uint32_t state[16];
+    uint32_t block[16];
     uint8_t keystream[64];
     size_t i;
 
     chacha20_init(state, key, nonce, counter);
 
-    while (len > 0) {
+    while (len > 0U) {
         chacha20_block_core(block, state);
 
         /* Serialize keystream */
-        for (i = 0; i < 16; i++) {
-            store32_le(keystream + i * 4, block[i]);
+        for (i = 0U; i < 16U; i++) {
+            store32_le(keystream + i * 4U, block[i]);
         }
 
         /* XOR up to 64 bytes */
-        size_t chunk = len < 64 ? len : 64;
-        for (i = 0; i < chunk; i++) {
-            out[i] = in[i] ^ keystream[i];
+        size_t chunk = (len < 64U) ? len : 64U;
+        for (i = 0U; i < chunk; i++) {
+            out[i] = (uint8_t)(in[i] ^ keystream[i]);
         }
 
         in += chunk;
@@ -188,6 +223,9 @@ void syn_chacha20_xor(const uint8_t key[32], const uint8_t nonce[12], uint32_t c
 
         state[12]++; /* Increment counter */
     }
+    syn_secure_zero(state, sizeof(state));
+    syn_secure_zero(block, sizeof(block));
+    syn_secure_zero(keystream, sizeof(keystream));
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -405,24 +443,26 @@ static void aead_mac(const uint8_t poly_key[32], const uint8_t *aad, size_t aad_
     poly1305_init(&poly, poly_key);
 
     /* AAD */
-    if (aad_len > 0) {
-        poly1305_blocks(&poly, aad, aad_len & ~15UL, 1UL << 24);
-        if (aad_len & 15) {
+    if (aad_len > 0U) {
+        poly1305_blocks(&poly, aad, aad_len & ~(size_t)15U, 1UL << 24U);
+        if ((aad_len & 15U) != 0U) {
             uint8_t tmp[16];
             memset(tmp, 0, 16);
-            memcpy(tmp, aad + (aad_len & ~15UL), aad_len & 15);
-            poly1305_blocks(&poly, tmp, 16, 1UL << 24);
+            memcpy(tmp, aad + (aad_len & ~(size_t)15U), aad_len & 15U);
+            poly1305_blocks(&poly, tmp, 16U, 1UL << 24U);
+            syn_secure_zero(tmp, sizeof(tmp));
         }
     }
 
     /* Ciphertext */
-    if (ct_len > 0) {
-        poly1305_blocks(&poly, ct, ct_len & ~15UL, 1UL << 24);
-        if (ct_len & 15) {
+    if (ct_len > 0U) {
+        poly1305_blocks(&poly, ct, ct_len & ~(size_t)15U, 1UL << 24U);
+        if ((ct_len & 15U) != 0U) {
             uint8_t tmp[16];
             memset(tmp, 0, 16);
-            memcpy(tmp, ct + (ct_len & ~15UL), ct_len & 15);
-            poly1305_blocks(&poly, tmp, 16, 1UL << 24);
+            memcpy(tmp, ct + (ct_len & ~(size_t)15U), ct_len & 15U);
+            poly1305_blocks(&poly, tmp, 16U, 1UL << 24U);
+            syn_secure_zero(tmp, sizeof(tmp));
         }
     }
 
@@ -435,6 +475,7 @@ static void aead_mac(const uint8_t poly_key[32], const uint8_t *aad, size_t aad_
     }
 
     poly1305_finish(&poly, tag);
+    syn_secure_zero(&poly, sizeof(poly));
 }
 
 void syn_aead_encrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad,
@@ -445,6 +486,12 @@ void syn_aead_encrypt(const uint8_t key[32], const uint8_t nonce[12], const uint
         return;
     if (pt_len > 0 && (plaintext == NULL || ciphertext == NULL))
         return;
+#if (SIZE_MAX > 0xFFFFFFFFU)
+    if ((uint64_t)pt_len > 0x3FFFFFFFC0ULL) {
+        memset(tag, 0, 16U);
+        return;
+    }
+#endif
 
     /* Step 1: Generate Poly1305 one-time key (counter = 0) */
     uint8_t poly_key[64];
@@ -456,6 +503,7 @@ void syn_aead_encrypt(const uint8_t key[32], const uint8_t nonce[12], const uint
 
     /* Step 3: Compute MAC over (AAD || ciphertext) */
     aead_mac(poly_key, aad, aad_len, ciphertext, pt_len, tag);
+    syn_secure_zero(poly_key, sizeof(poly_key));
 }
 
 bool syn_aead_decrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad,
@@ -466,6 +514,11 @@ bool syn_aead_decrypt(const uint8_t key[32], const uint8_t nonce[12], const uint
         return false;
     if (ct_len > 0 && (ciphertext == NULL || plaintext == NULL))
         return false;
+#if (SIZE_MAX > 0xFFFFFFFFU)
+    if ((uint64_t)ct_len > 0x3FFFFFFFC0ULL) {
+        return false;
+    }
+#endif
 
     /* Step 1: Generate Poly1305 one-time key */
     uint8_t poly_key[64];
@@ -474,6 +527,7 @@ bool syn_aead_decrypt(const uint8_t key[32], const uint8_t nonce[12], const uint
     /* Step 2: Verify MAC */
     uint8_t computed_tag[16];
     aead_mac(poly_key, aad, aad_len, ciphertext, ct_len, computed_tag);
+    syn_secure_zero(poly_key, sizeof(poly_key));
 
     /* Constant-time compare */
     uint8_t diff = 0;
@@ -481,6 +535,7 @@ bool syn_aead_decrypt(const uint8_t key[32], const uint8_t nonce[12], const uint
     for (i = 0; i < 16; i++) {
         diff |= computed_tag[i] ^ tag[i];
     }
+    syn_secure_zero(computed_tag, sizeof(computed_tag));
     if (diff != 0) {
         return false;
     }

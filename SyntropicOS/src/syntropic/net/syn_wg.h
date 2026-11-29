@@ -30,7 +30,7 @@
  *   syn_wg_init(&wg, &cfg, &sntp, rx, sizeof(rx), tx, sizeof(tx));
  *   wg.on_recv = my_handler;
  *
- *   syn_task_create(&tasks[1], "wg", syn_wg_task, 1, &wg);
+ *   syn_task_create(&tasks[1], "wg", syn_wg_task, SYN_PRIO_HIGH, &wg);
  * @endcode
  * @ingroup syn_net
  */
@@ -45,6 +45,7 @@
 #if !defined(SYN_USE_WG) || SYN_USE_WG
 
 #include "../common/syn_defs.h"
+#include "../crypto/syn_x25519.h"
 #include "../port/syn_port_socket.h"
 #include "../pt/syn_pt.h"
 #include "../sched/syn_task.h"
@@ -60,27 +61,31 @@ extern "C" {
 
 /** Default tunnel MTU (inner IP packet before encryption). */
 #ifndef SYN_WG_MTU
-#define SYN_WG_MTU 1420
+#define SYN_WG_MTU 1420U
 #endif
 
 /** WireGuard transport overhead: type(4) + receiver(4) + counter(8) + tag(16) = 32 */
-#define SYN_WG_TRANSPORT_OVERHEAD 32
+#define SYN_WG_TRANSPORT_OVERHEAD 32U
 
 /** WireGuard protocol timers (seconds). */
-#define SYN_WG_REKEY_AFTER_TIME 120  /**< Initiate rekey after this many seconds */
-#define SYN_WG_REJECT_AFTER_TIME 180 /**< Drop session after this many seconds   */
-#define SYN_WG_REKEY_TIMEOUT 5       /**< Retry handshake if no response (s)     */
-#define SYN_WG_KEEPALIVE_TIMEOUT 10  /**< Send keepalive if no outbound (s)      */
+#define SYN_WG_REKEY_AFTER_TIME 120U  /**< Initiate rekey after this many seconds */
+#define SYN_WG_REJECT_AFTER_TIME 180U /**< Drop session after this many seconds   */
+#define SYN_WG_REKEY_TIMEOUT 5U       /**< Retry handshake if no response (s)     */
+#define SYN_WG_KEEPALIVE_TIMEOUT 10U  /**< Send keepalive if no outbound (s)      */
+
+/** WireGuard message counter limits (whitepaper Section 6.2). */
+#define SYN_WG_REKEY_AFTER_MESSAGES (1ULL << 60U)         /**< Initiate rekey at 2^60 messages */
+#define SYN_WG_REJECT_AFTER_MESSAGES (UINT64_MAX - 16ULL) /**< Reject transport at 2^64 - 17 */
 
 /** WireGuard message types. */
-#define SYN_WG_MSG_INITIATION 1 /**< Handshake initiation message */
-#define SYN_WG_MSG_RESPONSE 2   /**< Handshake response message   */
-#define SYN_WG_MSG_COOKIE 3     /**< Cookie reply message        */
-#define SYN_WG_MSG_TRANSPORT 4  /**< Encrypted transport message */
+#define SYN_WG_MSG_INITIATION 1U /**< Handshake initiation message */
+#define SYN_WG_MSG_RESPONSE 2U   /**< Handshake response message   */
+#define SYN_WG_MSG_COOKIE 3U     /**< Cookie reply message        */
+#define SYN_WG_MSG_TRANSPORT 4U  /**< Encrypted transport message */
 
 /** Message sizes. */
-#define SYN_WG_INITIATION_SIZE 148 /**< Size of initiation message */
-#define SYN_WG_RESPONSE_SIZE 92    /**< Size of response message   */
+#define SYN_WG_INITIATION_SIZE 148U /**< Size of initiation message */
+#define SYN_WG_RESPONSE_SIZE 92U    /**< Size of response message   */
 
 /* ── States ─────────────────────────────────────────────────────────────── */
 
@@ -116,11 +121,34 @@ typedef struct {
     uint8_t recv_key[32];    /**< ChaCha20-Poly1305 key for incoming      */
     uint64_t send_counter;   /**< Outgoing nonce counter                   */
     uint64_t recv_counter;   /**< Highest received nonce                   */
-    uint32_t recv_bitmap;    /**< Anti-replay sliding window (32 bits)     */
+    uint64_t recv_bitmap;    /**< Anti-replay sliding window (64 bits)     */
     uint32_t sender_index;   /**< Our sender index (in transport headers)  */
     uint32_t receiver_index; /**< Peer's sender index                      */
     uint32_t established_ms; /**< Tick when session was established        */
 } SYN_WgSession;
+
+/**
+ * @brief Staged handshake crypto scratchpad for cooperative X25519 yielding.
+ */
+typedef struct {
+    SYN_X25519_Ctx x25519;  /**< Active cooperative X25519 scalar-mul context */
+    uint32_t expected_idx;  /**< Initiator sender index (staged or expected)  */
+    uint32_t peer_idx;      /**< Responder sender index from response         */
+    SYN_PT hs_pt;           /**< Active handshake protothread continuation    */
+    SYN_PT crypto_pt;       /**< Child protothread for syn_x25519_pt          */
+    uint8_t eph_priv[32];   /**< Staged ephemeral private key                 */
+    uint8_t eph_pub[32];    /**< Staged local or peer ephemeral public key    */
+    uint8_t ck[32];         /**< Staged Noise chaining key                    */
+    uint8_t h[32];          /**< Staged Noise handshake hash                  */
+    uint8_t tmp_key[32];    /**< Staged DH shared secret or AEAD key          */
+    uint8_t enc_static[48]; /**< Encrypted static key (48B) or resp tag (16B) */
+    uint8_t enc_ts[28];     /**< Encrypted TAI64N timestamp + AEAD tag        */
+    uint8_t dh_ok;          /**< Constant-time non-zero DH accumulator        */
+    bool active;            /**< True while handshake protothread is running  */
+    bool is_resp;           /**< True for response consumption, false init    */
+    bool is_rekey;          /**< True when staged initiation is for rekey     */
+    bool ok;                /**< True when handshake PT completed cleanly     */
+} SYN_WgHsWork;
 
 /* ── Client context ─────────────────────────────────────────────────────── */
 
@@ -128,7 +156,7 @@ typedef struct {
  * @brief WireGuard client context — caller-owned.
  *
  * Contains config, session state, handshake scratch, timers, and
- * buffer pointers. Approximately ~350 bytes + buffer pointers.
+ * buffer pointers. Approximately ~980 bytes + buffer pointers.
  */
 typedef struct {
     SYN_WgConfig config; /**< Peer configuration                  */
@@ -145,9 +173,18 @@ typedef struct {
     SYN_WgSession session; /**< Currently active transport session */
 
     /* Handshake state (scratch — only valid during handshake) */
-    uint8_t hs_ephemeral_priv[32]; /**< Ephemeral private key         */
-    uint8_t hs_chaining_key[32];   /**< Noise chaining key (CK)       */
-    uint8_t hs_hash[32];           /**< Noise handshake hash (H)      */
+    uint8_t hs_ephemeral_priv[32]; /**< Ephemeral private key                        */
+    uint8_t hs_chaining_key[32];   /**< Noise chaining key (CK)                      */
+    uint8_t hs_hash[32];           /**< Noise handshake hash (H)                     */
+    SYN_WgHsWork hs_work;          /**< Cooperative per-X25519 stage scratchpad      */
+    uint32_t hs_sender_index;      /**< Pending handshake initiator sender index     */
+    uint8_t rx_turn;               /**< Fair RX/rekey alternation toggle             */
+    bool hs_valid;                 /**< True when hs_* holds an in-flight initiation */
+    bool rekey_in_progress;        /**< True while negotiating hitless rekey session */
+
+    /* Cumulative tunnel payload counters */
+    uint64_t tx_bytes; /**< Total encrypted tunnel bytes transmitted     */
+    uint64_t rx_bytes; /**< Total decrypted tunnel bytes received        */
 
     /* Timers */
     uint32_t last_sent_ms;      /**< Tick of last data sent             */
@@ -224,7 +261,7 @@ SYN_PT_Status syn_wg_task(SYN_PT *pt, SYN_Task *task);
  */
 static inline bool syn_wg_is_established(const SYN_WG *wg)
 {
-    return wg->state == SYN_WG_ESTABLISHED;
+    return (wg != NULL) && (wg->state == SYN_WG_ESTABLISHED);
 }
 
 /** @brief WireGuard tunnel statistics structure. */

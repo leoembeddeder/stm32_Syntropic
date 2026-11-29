@@ -124,7 +124,7 @@ static inline void syn_sleep_init(SYN_Sleep *s, SYN_SleepMode max_depth)
 static inline void syn_sleep_lock(SYN_Sleep *s, uint32_t lock_id)
 {
     syn_port_enter_critical();
-    s->lock_mask |= lock_id;
+    s->lock_mask = s->lock_mask | lock_id;
     syn_port_exit_critical();
 }
 
@@ -139,7 +139,7 @@ static inline void syn_sleep_lock(SYN_Sleep *s, uint32_t lock_id)
 static inline void syn_sleep_unlock(SYN_Sleep *s, uint32_t lock_id)
 {
     syn_port_enter_critical();
-    s->lock_mask &= ~lock_id;
+    s->lock_mask = s->lock_mask & ~lock_id;
     syn_port_exit_critical();
 }
 
@@ -167,20 +167,27 @@ static inline bool syn_sleep_any_locked(const SYN_Sleep *s)
 /**
  * @brief Try to enter sleep mode.
  *
- * If no locks are held and sleep is enabled, calls syn_port_sleep().
+ * If no locks are held, sleep is enabled, and @c max_depth is not
+ * @ref SYN_SLEEP_NONE, calls syn_port_sleep().
  *
  * @param s  Sleep instance.
- * @return true if we actually slept, false if vetoed.
+ * @return true if we actually slept, false if @p s is NULL or vetoed.
  */
 static inline bool syn_sleep_enter(SYN_Sleep *s)
 {
-    if (!s->enabled || s->lock_mask != 0) {
+    if (s == NULL) {
+        return false;
+    }
+    syn_port_enter_critical();
+    if (!s->enabled || (s->max_depth == SYN_SLEEP_NONE) || (s->lock_mask != 0U)) {
         s->veto_count++;
+        syn_port_exit_critical();
         return false;
     }
 
     s->enter_count++;
     syn_port_sleep(s->max_depth);
+    syn_port_exit_critical();
     return true;
 }
 

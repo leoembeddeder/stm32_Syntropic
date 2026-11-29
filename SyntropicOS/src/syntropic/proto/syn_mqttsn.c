@@ -10,6 +10,7 @@
 #if !defined(SYN_USE_MQTTSN) || SYN_USE_MQTTSN
 
 #include "../port/syn_port_system.h"
+#include "../sched/syn_sched.h"
 #include "syn_mqttsn.h"
 
 #include <string.h>
@@ -27,8 +28,8 @@
 static size_t mqttsn_encode_header(uint8_t *buf, size_t max_buf, uint8_t msg_type,
                                    size_t payload_len)
 {
-    size_t total_len = payload_len + 2U;
-    if (total_len < 256U) {
+    if (payload_len < 254U) {
+        size_t total_len = payload_len + 2U;
         if (max_buf < total_len) {
             return 0U;
         }
@@ -37,10 +38,10 @@ static size_t mqttsn_encode_header(uint8_t *buf, size_t max_buf, uint8_t msg_typ
         return 2U;
     }
 
-    total_len = payload_len + 4U;
-    if (max_buf < total_len || total_len > 0xFFFFU) {
+    if ((payload_len > 65531U) || (max_buf < (payload_len + 4U))) {
         return 0U;
     }
+    size_t total_len = payload_len + 4U;
     buf[0] = 0x01U;
     buf[1] = (uint8_t)((total_len >> 8U) & 0xFFU);
     buf[2] = (uint8_t)(total_len & 0xFFU);
@@ -112,6 +113,7 @@ static SYN_MQTTSN_TopicEntry *mqttsn_find_or_add_topic(SYN_MQTTSN_Client *client
     (void)strncpy(entry->name, topic_name, sizeof(entry->name) - 1U);
     entry->name[sizeof(entry->name) - 1U] = '\0';
     entry->topic_id = 0U;
+    entry->pending_msg_id = 0U;
     entry->active = true;
     return entry;
 }
@@ -244,10 +246,45 @@ SYN_Status syn_mqttsn_client_register_topic(SYN_MQTTSN_Client *client, const cha
         return SYN_ERROR;
     }
 
+    entry->pending_msg_id = msg_id;
     if (out_msg_id != NULL) {
         *out_msg_id = msg_id;
     }
     return SYN_OK;
+}
+
+/**
+ * @brief Validate arguments for MQTT-SN publish operations.
+ * @param client  Client instance pointer.
+ * @param qos     Requested QoS level (-1, 0, or 1).
+ * @param payload Payload data pointer.
+ * @param len     Payload length in bytes.
+ * @return true if arguments are valid, false otherwise.
+ */
+static bool mqttsn_publish_args_valid(const SYN_MQTTSN_Client *client, int8_t qos,
+                                      const uint8_t *payload, size_t len)
+{
+    if ((client == NULL) || (client->cfg.transport == NULL)) {
+        return false;
+    }
+    if (((payload == NULL) && (len > 0U)) || (len > 65526U)) {
+        return false;
+    }
+    return (qos >= -1) && (qos <= 1);
+}
+
+/**
+ * @brief Validate optional SUBSCRIBE/UNSUBSCRIBE topic string argument.
+ * @param topic_name Optional topic string (NULL selects predefined topic ID).
+ * @return true if NULL or non-empty within SYN_MQTTSN_MAX_TOPIC_NAME, false otherwise.
+ */
+static bool mqttsn_topic_arg_valid(const char *topic_name)
+{
+    if (topic_name == NULL) {
+        return true;
+    }
+    size_t len = strlen(topic_name);
+    return (len > 0U) && (len < SYN_MQTTSN_MAX_TOPIC_NAME);
 }
 
 /**
@@ -265,7 +302,7 @@ static SYN_Status mqttsn_publish_internal(SYN_MQTTSN_Client *client, uint16_t to
                                           uint8_t topic_type_flag, int8_t qos, bool retain,
                                           const uint8_t *payload, size_t len)
 {
-    if (client == NULL || client->cfg.transport == NULL || (payload == NULL && len > 0U)) {
+    if (!mqttsn_publish_args_valid(client, qos, payload, len)) {
         return SYN_INVALID_PARAM;
     }
 
@@ -339,7 +376,8 @@ SYN_Status syn_mqttsn_client_publish_predefined(SYN_MQTTSN_Client *client, uint1
 SYN_Status syn_mqttsn_client_subscribe(SYN_MQTTSN_Client *client, const char *topic_name,
                                        uint16_t predef_id, int8_t qos)
 {
-    if (client == NULL || client->cfg.transport == NULL) {
+    if ((client == NULL) || (client->cfg.transport == NULL) ||
+        !mqttsn_topic_arg_valid(topic_name)) {
         return SYN_INVALID_PARAM;
     }
 
@@ -404,7 +442,8 @@ SYN_Status syn_mqttsn_client_subscribe(SYN_MQTTSN_Client *client, const char *to
 SYN_Status syn_mqttsn_client_unsubscribe(SYN_MQTTSN_Client *client, const char *topic_name,
                                          uint16_t predef_id)
 {
-    if (client == NULL || client->cfg.transport == NULL) {
+    if ((client == NULL) || (client->cfg.transport == NULL) ||
+        !mqttsn_topic_arg_valid(topic_name)) {
         return SYN_INVALID_PARAM;
     }
 
@@ -534,6 +573,85 @@ SYN_Status syn_mqttsn_client_disconnect(SYN_MQTTSN_Client *client)
 }
 
 /**
+ * @brief Match incoming REGACK message ID to its pending topic registration entry.
+ * @param client Client instance pointer.
+ * @param payload Pointer to REGACK payload buffer.
+ * @param payload_len Length of REGACK payload in bytes.
+ */
+static void mqttsn_handle_regack(SYN_MQTTSN_Client *client, const uint8_t *payload,
+                                 size_t payload_len)
+{
+    if (payload_len >= 5U && payload[4] == SYN_MQTTSN_RC_ACCEPTED) {
+        uint16_t topic_id = ((uint16_t)payload[0] << 8U) | payload[1];
+        uint16_t msg_id = ((uint16_t)payload[2] << 8U) | payload[3];
+        if (msg_id != 0U) {
+            for (size_t i = 0U; i < client->topic_count; i++) {
+                if (client->topics[i].active && client->topics[i].pending_msg_id == msg_id) {
+                    client->topics[i].topic_id = topic_id;
+                    client->topics[i].pending_msg_id = 0U;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/**
+ * @brief Handle incoming CONNACK packet and update client connection state.
+ * @param client      Client instance pointer.
+ * @param payload     Pointer to CONNACK payload buffer.
+ * @param payload_len Length of CONNACK payload in bytes.
+ */
+static void mqttsn_handle_connack(SYN_MQTTSN_Client *client, const uint8_t *payload,
+                                  size_t payload_len)
+{
+    if (payload_len >= 1U) {
+        if (payload[0] == SYN_MQTTSN_RC_ACCEPTED) {
+            client->state = SYN_MQTTSN_STATE_CONNECTED;
+        } else if (client->state == SYN_MQTTSN_STATE_CONNECTING) {
+            client->state = SYN_MQTTSN_STATE_DISCONNECTED;
+        }
+    }
+}
+
+/**
+ * @brief Handle incoming PUBLISH packet, invoke callback, and transmit QoS 1 PUBACK.
+ * @param client      Client instance pointer.
+ * @param payload     Pointer to PUBLISH payload buffer.
+ * @param payload_len Length of PUBLISH payload in bytes.
+ */
+static void mqttsn_handle_rx_publish(SYN_MQTTSN_Client *client, const uint8_t *payload,
+                                     size_t payload_len)
+{
+    if (payload_len < 5U) {
+        return;
+    }
+    uint8_t flags = payload[0];
+    uint8_t topic_type = flags & SYN_MQTTSN_FLAG_TOPIC_MASK;
+    uint16_t topic_id = ((uint16_t)payload[1] << 8U) | payload[2];
+    uint16_t msg_id = ((uint16_t)payload[3] << 8U) | payload[4];
+
+    if (client->cfg.on_message != NULL) {
+        client->cfg.on_message(client, topic_id, topic_type, &payload[5], payload_len - 5U,
+                               client->cfg.user_data);
+    }
+
+    if ((flags & SYN_MQTTSN_FLAG_QOS_MASK) == SYN_MQTTSN_FLAG_QOS_1) {
+        uint8_t *tx = client->cfg.tx_buf;
+        size_t hdr_len =
+            mqttsn_encode_header(tx, client->cfg.tx_buf_size, SYN_MQTTSN_MSG_PUBACK, 5U);
+        if (hdr_len > 0U) {
+            tx[hdr_len] = (uint8_t)((topic_id >> 8U) & 0xFFU);
+            tx[hdr_len + 1U] = (uint8_t)(topic_id & 0xFFU);
+            tx[hdr_len + 2U] = (uint8_t)((msg_id >> 8U) & 0xFFU);
+            tx[hdr_len + 3U] = (uint8_t)(msg_id & 0xFFU);
+            tx[hdr_len + 4U] = SYN_MQTTSN_RC_ACCEPTED;
+            (void)syn_transport_send(client->cfg.transport, tx, hdr_len + 5U);
+        }
+    }
+}
+
+/**
  * @brief Handle incoming decoded MQTT-SN message frame.
  * @param client Client instance pointer.
  * @param msg_type Decoded MQTT-SN message type.
@@ -555,48 +673,15 @@ static void mqttsn_process_rx_frame(SYN_MQTTSN_Client *client, uint8_t msg_type,
         break;
 
     case SYN_MQTTSN_MSG_CONNACK:
-        if (payload_len >= 1U && payload[0] == SYN_MQTTSN_RC_ACCEPTED) {
-            client->state = SYN_MQTTSN_STATE_CONNECTED;
-        }
+        mqttsn_handle_connack(client, payload, payload_len);
         break;
 
     case SYN_MQTTSN_MSG_REGACK:
-        if (payload_len >= 5U && payload[4] == SYN_MQTTSN_RC_ACCEPTED) {
-            uint16_t topic_id = ((uint16_t)payload[0] << 8U) | payload[1];
-            /* Update registered topic entry */
-            if (client->topic_count > 0U) {
-                client->topics[client->topic_count - 1U].topic_id = topic_id;
-            }
-        }
+        mqttsn_handle_regack(client, payload, payload_len);
         break;
 
     case SYN_MQTTSN_MSG_PUBLISH:
-        if (payload_len >= 5U) {
-            uint8_t flags = payload[0];
-            uint8_t topic_type = flags & SYN_MQTTSN_FLAG_TOPIC_MASK;
-            uint16_t topic_id = ((uint16_t)payload[1] << 8U) | payload[2];
-            uint16_t msg_id = ((uint16_t)payload[3] << 8U) | payload[4];
-
-            if (client->cfg.on_message != NULL) {
-                client->cfg.on_message(client, topic_id, topic_type, &payload[5], payload_len - 5U,
-                                       client->cfg.user_data);
-            }
-
-            /* Send PUBACK if QoS 1 */
-            if ((flags & SYN_MQTTSN_FLAG_QOS_MASK) == SYN_MQTTSN_FLAG_QOS_1) {
-                uint8_t *tx = client->cfg.tx_buf;
-                size_t hdr_len =
-                    mqttsn_encode_header(tx, client->cfg.tx_buf_size, SYN_MQTTSN_MSG_PUBACK, 5U);
-                if (hdr_len > 0U) {
-                    tx[hdr_len] = (uint8_t)((topic_id >> 8U) & 0xFFU);
-                    tx[hdr_len + 1U] = (uint8_t)(topic_id & 0xFFU);
-                    tx[hdr_len + 2U] = (uint8_t)((msg_id >> 8U) & 0xFFU);
-                    tx[hdr_len + 3U] = (uint8_t)(msg_id & 0xFFU);
-                    tx[hdr_len + 4U] = SYN_MQTTSN_RC_ACCEPTED;
-                    (void)syn_transport_send(client->cfg.transport, tx, hdr_len + 5U);
-                }
-            }
-        }
+        mqttsn_handle_rx_publish(client, payload, payload_len);
         break;
 
     case SYN_MQTTSN_MSG_PINGRESP:
@@ -605,13 +690,28 @@ static void mqttsn_process_rx_frame(SYN_MQTTSN_Client *client, uint8_t msg_type,
         }
         break;
 
+    case SYN_MQTTSN_MSG_DISCONNECT:
+        client->state = SYN_MQTTSN_STATE_DISCONNECTED;
+        break;
+
     default:
         break;
     }
 }
 
-SYN_Status syn_mqttsn_client_step(SYN_MQTTSN_Client *client, uint32_t now_ms)
+/**
+ * @brief Step the MQTT-SN client once and report whether an inbound packet was consumed.
+ * @param client          MQTT-SN client instance.
+ * @param now_ms          Current system timestamp in milliseconds.
+ * @param out_rx_consumed [out] Optional flag set true if a non-empty packet was read.
+ * @return SYN_OK on success, SYN_INVALID_PARAM on NULL client or transport.
+ */
+static SYN_Status mqttsn_client_step_ex(SYN_MQTTSN_Client *client, uint32_t now_ms,
+                                        bool *out_rx_consumed)
 {
+    if (out_rx_consumed != NULL) {
+        *out_rx_consumed = false;
+    }
     if (client == NULL || client->cfg.transport == NULL) {
         return SYN_INVALID_PARAM;
     }
@@ -620,6 +720,9 @@ SYN_Status syn_mqttsn_client_step(SYN_MQTTSN_Client *client, uint32_t now_ms)
     if (syn_transport_recv(client->cfg.transport, client->cfg.rx_buf, client->cfg.rx_buf_size,
                            &rx_len) &&
         rx_len > 0U) {
+        if (out_rx_consumed != NULL) {
+            *out_rx_consumed = true;
+        }
         client->last_activity_ms = now_ms;
         uint8_t msg_type = 0U;
         size_t payload_offset = 0U;
@@ -649,21 +752,33 @@ SYN_Status syn_mqttsn_client_step(SYN_MQTTSN_Client *client, uint32_t now_ms)
     return SYN_OK;
 }
 
+SYN_Status syn_mqttsn_client_step(SYN_MQTTSN_Client *client, uint32_t now_ms)
+{
+    return mqttsn_client_step_ex(client, now_ms, NULL);
+}
+
 SYN_PT_Status syn_mqttsn_client_pt(SYN_PT *pt, SYN_Task *task)
 {
     if (pt == NULL || task == NULL || task->user_data == NULL) {
-        return PT_ENDED;
+        return PT_EXITED;
     }
     SYN_MQTTSN_Client *client = (SYN_MQTTSN_Client *)task->user_data;
 
     PT_BEGIN(pt);
 
     for (;;) {
+        bool rx_consumed = false;
         uint32_t now = syn_port_get_tick_ms();
-        if (syn_mqttsn_client_step(client, now) != SYN_OK) {
+        if (mqttsn_client_step_ex(client, now, &rx_consumed) != SYN_OK) {
             break;
         }
-        PT_YIELD(pt);
+        if (rx_consumed && client->cfg.transport != NULL &&
+            client->cfg.transport->has_data != NULL &&
+            syn_transport_has_data(client->cfg.transport)) {
+            PT_CONTINUE_IF_NEEDED(pt, task);
+        } else {
+            PT_PASS(pt);
+        }
     }
 
     PT_END(pt);

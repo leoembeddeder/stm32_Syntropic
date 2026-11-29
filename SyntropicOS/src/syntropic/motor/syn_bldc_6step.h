@@ -14,10 +14,6 @@
 #ifndef SYN_BLDC_6STEP_H
 #define SYN_BLDC_6STEP_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #include "syntropic/common/syn_defs.h"
 #include "syntropic/control/syn_pid.h"
 #include "syntropic/util/syn_qmath.h"
@@ -25,6 +21,10 @@ extern "C" {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /** Phase Output State (High-Side / Low-Side Gate Switches). */
 typedef enum {
@@ -73,6 +73,7 @@ typedef struct {
     uint32_t rpm;                 /**< Calculated motor speed in RPM. */
     SYN_PID speed_pid;            /**< Integrated speed PID controller instance. */
     bool speed_pid_active;        /**< True if PID closed-loop speed control is enabled. */
+    bool speed_tick_valid;        /**< True once initial speed window timestamp is latched. */
 } SYN_BLDC_6Step;
 
 /**

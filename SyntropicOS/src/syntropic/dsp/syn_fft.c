@@ -98,68 +98,123 @@ static void get_twiddle(uint16_t k, uint16_t stage, q16_t *wr, q16_t *wi)
     *wi = -s; /* e^(-i*theta) = cos(theta) - i*sin(theta) */
 }
 
+/**
+ * @brief Validate FFT length n and compute log2(n) stages.
+ * @param n FFT length.
+ * @return log2(n) in [1, 8] if n is a power of 2 in [2, 256], else 0.
+ */
+static uint16_t fft_log2_stages(uint16_t n)
+{
+    if (n < 2U || n > 256U || (n & (uint16_t)(n - 1U)) != 0U) {
+        return 0U;
+    }
+    uint16_t stages = 0U;
+    uint16_t temp = n;
+    while (temp > 1U) {
+        temp >>= 1U;
+        stages++;
+    }
+    return stages;
+}
+
+/**
+ * @brief Execute a single Cooley-Tukey Radix-2 butterfly stage in place.
+ * @param real  Real sample array (size n).
+ * @param imag  Imaginary sample array (size n).
+ * @param n     FFT length.
+ * @param stage 1-based stage index (1 .. log2(n)).
+ */
+static void fft_butterfly_stage(q16_t *real, q16_t *imag, uint16_t n, uint16_t stage)
+{
+    uint16_t m = (uint16_t)(1U << stage);
+    uint16_t m2 = (uint16_t)(m >> 1U);
+
+    for (uint16_t k = 0U; k < m2; k++) {
+        q16_t wr, wi;
+        get_twiddle(k, stage, &wr, &wi);
+
+        for (uint16_t j = 0U; j < n; j = (uint16_t)(j + m)) {
+            uint16_t i = (uint16_t)(j + k);
+            uint16_t ip = (uint16_t)(i + m2);
+
+            q16_t tr = q16_mul(wr, real[ip]) - q16_mul(wi, imag[ip]);
+            q16_t ti = q16_mul(wr, imag[ip]) + q16_mul(wi, real[ip]);
+
+            real[ip] = real[i] - tr;
+            imag[ip] = imag[i] - ti;
+            real[i] = real[i] + tr;
+            imag[i] = imag[i] + ti;
+        }
+    }
+}
+
 SYN_Status syn_dsp_fft(q16_t *real, q16_t *imag, uint16_t n)
 {
     SYN_ASSERT(real != NULL);
     SYN_ASSERT(imag != NULL);
 
-    /* Validate n: must be a power of 2, 8 <= n <= 256 */
-    if (n < 2 || n > 256 || (n & (n - 1)) != 0) {
+    uint16_t stages = fft_log2_stages(n);
+    if (stages == 0U) {
         return SYN_ERROR;
     }
 
-    /* Compute stages = log2(n) */
-    uint16_t stages = 0;
-    uint16_t temp = n;
-    while (temp > 1) {
-        temp >>= 1;
-        stages++;
-    }
-
-    /* 1. Bit-reversal sorting */
     bit_reverse_sort(real, imag, n, stages);
 
-    /* 2. Cooley-Tukey Radix-2 butterflies */
-    for (uint16_t stage = 1; stage <= stages; stage++) {
-        uint16_t m = 1 << stage;
-        uint16_t m2 = m >> 1;
-
-        for (uint16_t k = 0; k < m2; k++) {
-            q16_t wr, wi;
-            get_twiddle(k, stage, &wr, &wi);
-
-            for (uint16_t j = 0; j < n; j += m) {
-                uint16_t i = j + k;
-                uint16_t ip = i + m2;
-
-                /* complex multiply: t = w * input[ip] */
-                q16_t tr = q16_mul(wr, real[ip]) - q16_mul(wi, imag[ip]);
-                q16_t ti = q16_mul(wr, imag[ip]) + q16_mul(wi, real[ip]);
-
-                /* input[ip] = input[i] - t */
-                real[ip] = real[i] - tr;
-                imag[ip] = imag[i] - ti;
-
-                /* input[i] = input[i] + t */
-                real[i] = real[i] + tr;
-                imag[i] = imag[i] + ti;
-            }
-        }
+    for (uint16_t stage = 1U; stage <= stages; stage++) {
+        fft_butterfly_stage(real, imag, n, stage);
     }
 
     return SYN_OK;
 }
 
+SYN_PT_Status syn_dsp_fft_pt(SYN_PT *pt, q16_t *real, q16_t *imag, uint16_t n,
+                             uint16_t *current_stage)
+{
+    if (pt == NULL || real == NULL || imag == NULL || current_stage == NULL) {
+        return PT_EXITED;
+    }
+
+    uint16_t stages = fft_log2_stages(n);
+    if (stages == 0U) {
+        return PT_EXITED;
+    }
+
+    PT_BEGIN(pt);
+
+    *current_stage = 1U;
+    bit_reverse_sort(real, imag, n, stages);
+    PT_CONTINUE(pt);
+
+    while (*current_stage <= stages) {
+        fft_butterfly_stage(real, imag, n, *current_stage);
+        (*current_stage)++;
+        if (*current_stage <= stages) {
+            PT_CONTINUE(pt);
+        }
+    }
+
+    PT_END(pt);
+}
+
+/**
+ * @brief Compute window phase angle 2*pi*i/(n-1) in Q16.16 without 32-bit overflow.
+ * @param i Sample index in [0, n - 1].
+ * @param n Window length (must be > 1).
+ * @return Phase angle in [0, Q16_2_PI].
+ */
+static inline q16_t fft_window_angle(uint16_t i, uint16_t n)
+{
+    return (q16_t)(((int64_t)Q16_2_PI * (int64_t)i) / (int64_t)((uint32_t)n - 1U));
+}
+
 SYN_Status syn_fft_window_hanning(q16_t *out, uint16_t n)
 {
-    if (out == NULL || n <= 1)
+    if ((out == NULL) || (n <= 1U)) {
         return SYN_INVALID_PARAM;
+    }
 
-    q16_t two_pi = Q16_2_PI;
-    q16_t inv_n1 = q16_inv(Q16_FROM_INT(n - 1));
-
-    for (uint16_t i = 0; i < n; i++) {
-        q16_t theta = q16_mul(q16_mul(two_pi, Q16_FROM_INT(i)), inv_n1);
+    for (uint16_t i = 0U; i < n; i++) {
+        q16_t theta = fft_window_angle(i, n);
         q16_t cos_t = q16_cos_fast(theta);
         out[i] = q16_mul(Q16_HALF, Q16_ONE - cos_t);
     }
@@ -168,16 +223,15 @@ SYN_Status syn_fft_window_hanning(q16_t *out, uint16_t n)
 
 SYN_Status syn_fft_window_hamming(q16_t *out, uint16_t n)
 {
-    if (out == NULL || n <= 1)
+    if ((out == NULL) || (n <= 1U)) {
         return SYN_INVALID_PARAM;
+    }
 
-    q16_t two_pi = Q16_2_PI;
-    q16_t inv_n1 = q16_inv(Q16_FROM_INT(n - 1));
     q16_t a0 = Q16_FROM_FRAC(54, 100);
     q16_t a1 = Q16_FROM_FRAC(46, 100);
 
-    for (uint16_t i = 0; i < n; i++) {
-        q16_t theta = q16_mul(q16_mul(two_pi, Q16_FROM_INT(i)), inv_n1);
+    for (uint16_t i = 0U; i < n; i++) {
+        q16_t theta = fft_window_angle(i, n);
         q16_t cos_t = q16_cos_fast(theta);
         out[i] = a0 - q16_mul(a1, cos_t);
     }
@@ -186,19 +240,18 @@ SYN_Status syn_fft_window_hamming(q16_t *out, uint16_t n)
 
 SYN_Status syn_fft_window_blackman(q16_t *out, uint16_t n)
 {
-    if (out == NULL || n <= 1)
+    if ((out == NULL) || (n <= 1U)) {
         return SYN_INVALID_PARAM;
+    }
 
-    q16_t two_pi = Q16_2_PI;
-    q16_t inv_n1 = q16_inv(Q16_FROM_INT(n - 1));
     q16_t a0 = Q16_FROM_FRAC(42, 100);
     q16_t a1 = Q16_FROM_FRAC(50, 100);
     q16_t a2 = Q16_FROM_FRAC(8, 100);
 
-    for (uint16_t i = 0; i < n; i++) {
-        q16_t theta = q16_mul(q16_mul(two_pi, Q16_FROM_INT(i)), inv_n1);
+    for (uint16_t i = 0U; i < n; i++) {
+        q16_t theta = fft_window_angle(i, n);
         q16_t cos_t1 = q16_cos_fast(theta);
-        q16_t cos_t2 = q16_cos_fast(q16_mul(Q16_FROM_INT(2), theta));
+        q16_t cos_t2 = q16_cos_fast((q16_t)((int64_t)theta * 2LL));
         out[i] = a0 - q16_mul(a1, cos_t1) + q16_mul(a2, cos_t2);
     }
     return SYN_OK;
@@ -216,33 +269,48 @@ SYN_Status syn_fft_magnitude_spectrum(const q16_t *real, const q16_t *imag, q16_
     return SYN_OK;
 }
 
+/**
+ * @brief Insert a candidate spectral peak into a magnitude-sorted top-N buffer.
+ * @param peaks     Output peak array (maintained descending by magnitude).
+ * @param max_peaks Maximum capacity of peaks array.
+ * @param count     In/out current number of stored peaks.
+ * @param cand      Candidate local maximum peak.
+ */
+static void fft_insert_peak(SYN_FFTPeak *peaks, uint8_t max_peaks, uint8_t *count, SYN_FFTPeak cand)
+{
+    uint8_t pos = 0U;
+    while ((pos < *count) && (peaks[pos].magnitude >= cand.magnitude)) {
+        pos++;
+    }
+    if (pos < max_peaks) {
+        if (*count < max_peaks) {
+            (*count)++;
+        }
+        for (uint8_t j = (uint8_t)(*count - 1U); j > pos; j--) {
+            peaks[j] = peaks[j - 1U];
+        }
+        peaks[pos] = cand;
+    }
+}
+
 SYN_Status syn_fft_find_peaks(const q16_t *mag, uint16_t n_bins, q16_t sample_rate_hz,
                               SYN_FFTPeak *peaks, uint8_t max_peaks, uint8_t *num_peaks_found)
 {
-    if (mag == NULL || peaks == NULL || num_peaks_found == NULL || n_bins <= 2 || max_peaks == 0) {
+    if (mag == NULL || peaks == NULL || num_peaks_found == NULL || n_bins <= 2U ||
+        max_peaks == 0U || sample_rate_hz <= 0) {
         return SYN_INVALID_PARAM;
     }
 
-    uint8_t count = 0;
-    q16_t bin_resolution = q16_div(sample_rate_hz, Q16_FROM_INT((n_bins - 1) * 2));
+    uint8_t count = 0U;
+    uint32_t fft_size = ((uint32_t)n_bins - 1U) * 2U;
 
-    for (uint16_t k = 1; k < n_bins - 1 && count < max_peaks; k++) {
-        if (mag[k] > mag[k - 1] && mag[k] > mag[k + 1]) {
-            peaks[count].bin = k;
-            peaks[count].magnitude = mag[k];
-            peaks[count].freq_hz = q16_mul(Q16_FROM_INT(k), bin_resolution);
-            count++;
-        }
-    }
-
-    /* Sort detected peaks descending by magnitude */
-    for (uint8_t i = 0; i < count; i++) {
-        for (uint8_t j = i + 1; j < count; j++) {
-            if (peaks[j].magnitude > peaks[i].magnitude) {
-                SYN_FFTPeak tmp = peaks[i];
-                peaks[i] = peaks[j];
-                peaks[j] = tmp;
-            }
+    for (uint16_t k = 1U; k < (uint16_t)(n_bins - 1U); k++) {
+        if ((mag[k] > mag[k - 1U]) && (mag[k] > mag[k + 1U])) {
+            SYN_FFTPeak cand;
+            cand.bin = k;
+            cand.magnitude = mag[k];
+            cand.freq_hz = (q16_t)(((int64_t)sample_rate_hz * (int64_t)k) / (int64_t)fft_size);
+            fft_insert_peak(peaks, max_peaks, &count, cand);
         }
     }
 
@@ -253,29 +321,29 @@ SYN_Status syn_fft_find_peaks(const q16_t *mag, uint16_t n_bins, q16_t sample_ra
 SYN_Status syn_fft_thd(const q16_t *mag, uint16_t n_bins, uint16_t fundamental_bin,
                        uint8_t max_harmonics, q16_t *thd_pct)
 {
-    if (mag == NULL || thd_pct == NULL || fundamental_bin == 0 || fundamental_bin >= n_bins ||
-        max_harmonics == 0) {
+    if (mag == NULL || thd_pct == NULL || fundamental_bin == 0U || fundamental_bin >= n_bins ||
+        max_harmonics == 0U) {
         return SYN_INVALID_PARAM;
     }
 
     q16_t v1 = mag[fundamental_bin];
-    if (v1 == 0)
+    if (v1 <= 0) {
         return SYN_INVALID_PARAM;
+    }
 
-    int64_t sum_h2 = 0;
-    for (uint8_t h = 2; h <= max_harmonics + 1; h++) {
-        uint32_t h_bin = (uint32_t)fundamental_bin * h;
-        if (h_bin < n_bins) {
-            q16_t v_h = mag[h_bin];
-            int64_t v_h_q16 = v_h;
-            sum_h2 += (v_h_q16 * v_h_q16) >> Q16_SHIFT;
+    uint64_t sum_sq_q32 = 0ULL;
+    for (uint16_t h = 2U; h <= (uint16_t)max_harmonics + 1U; h++) {
+        uint32_t h_bin = (uint32_t)fundamental_bin * (uint32_t)h;
+        if ((h_bin < n_bins) && (mag[h_bin] > 0)) {
+            uint64_t v_h = (uint64_t)mag[h_bin];
+            uint64_t term = v_h * v_h;
+            sum_sq_q32 = (UINT64_MAX - sum_sq_q32 < term) ? UINT64_MAX : (sum_sq_q32 + term);
         }
     }
 
-    q16_t harmonic_rms = q16_sqrt((q16_t)sum_h2);
-    /* THD % = (V_harmonics / V_1) * 100 */
-    q16_t ratio = q16_div(harmonic_rms, v1);
-    *thd_pct = q16_mul(ratio, Q16_FROM_INT(100));
+    uint64_t harmonic_rms = syn_isqrt64(sum_sq_q32);
+    uint64_t pct_u64 = (harmonic_rms * (uint64_t)Q16_FROM_INT(100)) / (uint64_t)v1;
+    *thd_pct = (pct_u64 > (uint64_t)INT32_MAX) ? INT32_MAX : (q16_t)pct_u64;
 
     return SYN_OK;
 }

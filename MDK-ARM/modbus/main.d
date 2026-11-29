@@ -34,12 +34,14 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\util\syn_assert.h \
   ..\SyntropicOS\src\syntropic\util\..\common\syn_compiler.h \
   ..\SyntropicOS\src\syntropic\util\syn_bits.h \
+  ..\SyntropicOS\src\syntropic\util\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\util\syn_change_filter.h \
   ..\SyntropicOS\src\syntropic\util\syn_crc.h \
   ..\SyntropicOS\src\syntropic\util\syn_hysteresis.h \
   ..\SyntropicOS\src\syntropic\util\syn_lut.h \
   ..\SyntropicOS\src\syntropic\util\syn_pack.h \
   ..\SyntropicOS\src\syntropic\util\syn_pingpong.h \
+  ..\SyntropicOS\src\syntropic\util\..\common\syn_barrier.h \
   ..\SyntropicOS\src\syntropic\util\syn_qmath.h \
   ..\SyntropicOS\src\syntropic\util\syn_rate_limit.h \
   ..\SyntropicOS\src\syntropic\util\..\port\syn_port_system.h \
@@ -47,11 +49,12 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\util\..\port\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\util\syn_ringbuf.h \
   ..\SyntropicOS\src\syntropic\util\syn_str.h \
-  ..\SyntropicOS\src\syntropic\util\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\util\syn_stream.h \
   ..\SyntropicOS\src\syntropic\util\..\pt\syn_pt.h \
+  ..\SyntropicOS\src\syntropic\util\..\pt\..\common\syn_barrier.h \
   ..\SyntropicOS\src\syntropic\util\..\pt\..\common\syn_compiler.h \
   ..\SyntropicOS\src\syntropic\util\..\pt\..\common\syn_defs.h \
+  ..\SyntropicOS\src\syntropic\util\..\pt\..\port\syn_port_system.h \
   ..\SyntropicOS\src\syntropic\util\..\util\syn_ringbuf.h \
   ..\SyntropicOS\src\syntropic\util\syn_timeout.h \
   ..\SyntropicOS\src\syntropic\util\syn_event.h \
@@ -151,6 +154,7 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\input\..\util\syn_fsm.h \
   ..\SyntropicOS\src\syntropic\input\syn_encoder.h \
   ..\SyntropicOS\src\syntropic\input\..\dsp\syn_signal.h \
+  ..\SyntropicOS\src\syntropic\input\..\dsp\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\input\syn_keypad.h \
   ..\SyntropicOS\src\syntropic\input\..\port\syn_port_gpio.h \
   ..\SyntropicOS\src\syntropic\input\syn_touch.h \
@@ -167,6 +171,7 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\sensor\syn_sensor.h \
   ..\SyntropicOS\src\syntropic\sensor\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\sensor\..\dsp\syn_filter.h \
+  ..\SyntropicOS\src\syntropic\sensor\..\dsp\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\sensor\..\dsp\..\util\syn_qmath.h \
   ..\SyntropicOS\src\syntropic\sensor\..\dsp\syn_signal.h \
   ..\SyntropicOS\src\syntropic\sensor\..\port\syn_port_system.h \
@@ -185,6 +190,7 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\dsp\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\dsp\..\util\syn_qmath.h \
   ..\SyntropicOS\src\syntropic\dsp\syn_fft.h \
+  ..\SyntropicOS\src\syntropic\dsp\..\pt\syn_pt.h \
   ..\SyntropicOS\src\syntropic\dsp\syn_dds.h \
   ..\SyntropicOS\src\syntropic\dsp\syn_goertzel.h \
   ..\SyntropicOS\src\syntropic\dsp\syn_dsp.h \
@@ -197,10 +203,12 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\audio\syn_vad.h \
   ..\SyntropicOS\src\syntropic\audio\..\util\syn_qmath.h \
   ..\SyntropicOS\src\syntropic\control\syn_pid.h \
+  ..\SyntropicOS\src\syntropic\control\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\motor\syn_stepper.h \
   ..\SyntropicOS\src\syntropic\motor\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\motor\..\drivers\syn_gpio.h \
   ..\SyntropicOS\src\syntropic\motor\..\motor\syn_motor_output.h \
+  ..\SyntropicOS\src\syntropic\motor\..\motor\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\motor\..\port\syn_port_system.h \
   ..\SyntropicOS\src\syntropic\motor\syn_servo.h \
   ..\SyntropicOS\src\syntropic\motor\syn_dc_motor.h \
@@ -230,14 +238,16 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\proto\..\util\syn_stream.h \
   ..\SyntropicOS\src\syntropic\proto\syn_cobs.h \
   ..\SyntropicOS\src\syntropic\proto\syn_cose.h \
-  ..\SyntropicOS\src\syntropic\crypto\syn_aes.h \
-  ..\SyntropicOS\src\syntropic\crypto\..\common\syn_defs.h \
-  ..\SyntropicOS\src\syntropic\crypto\syn_chacha20poly1305.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_ed25519.h \
+  ..\SyntropicOS\src\syntropic\crypto\..\common\syn_defs.h \
+  ..\SyntropicOS\src\syntropic\crypto\..\pt\syn_pt.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_sha512.h \
+  ..\SyntropicOS\src\syntropic\crypto\syn_p256.h \
+  ..\SyntropicOS\src\syntropic\crypto\syn_hmac_drbg.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_hmac.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_sha256.h \
-  ..\SyntropicOS\src\syntropic\crypto\syn_p256.h \
+  ..\SyntropicOS\src\syntropic\crypto\syn_aes.h \
+  ..\SyntropicOS\src\syntropic\crypto\syn_chacha20poly1305.h \
   ..\SyntropicOS\src\syntropic\proto\syn_lin.h \
   ..\SyntropicOS\src\syntropic\proto\syn_dali.h \
   ..\SyntropicOS\src\syntropic\proto\syn_bacnet.h \
@@ -309,15 +319,15 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\proto\syn_devicenet.h \
   ..\SyntropicOS\src\syntropic\proto\syn_lwm2m.h \
   ..\SyntropicOS\src\syntropic\net\syn_coap.h \
-  ..\SyntropicOS\src\syntropic\net\..\util\syn_backoff.h \
-  ..\SyntropicOS\src\syntropic\net\..\util\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\net\syn_dtls.h \
+  ..\SyntropicOS\src\syntropic\net\syn_tls.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_hkdf.h \
-  ..\SyntropicOS\src\syntropic\crypto\syn_x25519.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_x509.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_asn1.h \
-  ..\SyntropicOS\src\syntropic\net\syn_tls.h \
+  ..\SyntropicOS\src\syntropic\crypto\syn_x25519.h \
   ..\SyntropicOS\src\syntropic\net\syn_transport.h \
+  ..\SyntropicOS\src\syntropic\net\..\util\syn_backoff.h \
+  ..\SyntropicOS\src\syntropic\net\..\util\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\proto\syn_lwm2m_task.h \
   ..\SyntropicOS\src\syntropic\proto\syn_xrce_dds.h \
   ..\SyntropicOS\src\syntropic\proto\..\net\syn_transport.h \
@@ -351,21 +361,25 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\net\syn_sntp.h \
   ..\SyntropicOS\src\syntropic\net\..\dsp\syn_filter.h \
   ..\SyntropicOS\src\syntropic\net\syn_wg.h \
+  ..\SyntropicOS\src\syntropic\net\..\crypto\syn_x25519.h \
   ..\SyntropicOS\src\syntropic\net\syn_netbuf.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_aes_cmac.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_blake2s.h \
-  ..\SyntropicOS\src\syntropic\crypto\syn_hmac_drbg.h \
   ..\SyntropicOS\src\syntropic\crypto\syn_tpm2.h \
   ..\SyntropicOS\src\syntropic\crypto\..\net\syn_transport.h \
   ..\SyntropicOS\src\syntropic\debug\syn_trace.h \
   ..\SyntropicOS\src\syntropic\debug\..\port\syn_port_system.h \
   ..\SyntropicOS\src\syntropic\debug\syn_profiler.h \
+  ..\SyntropicOS\src\syntropic\debug\syn_task_profile.h \
+  ..\SyntropicOS\src\syntropic\debug\..\common\syn_defs.h \
+  ..\SyntropicOS\src\syntropic\debug\..\sched\syn_sched.h \
   ..\SyntropicOS\src\syntropic\system\syn_boot.h \
   ..\SyntropicOS\src\syntropic\system\..\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\system\..\storage\syn_param.h \
   ..\SyntropicOS\src\syntropic\system\..\system\syn_errlog.h \
   ..\SyntropicOS\src\syntropic\system\syn_fwboot.h \
   ..\SyntropicOS\src\syntropic\system\syn_fwimage.h \
+  ..\SyntropicOS\src\syntropic\system\..\port\syn_port_flash.h \
   ..\SyntropicOS\src\syntropic\system\..\util\syn_crc.h \
   ..\SyntropicOS\src\syntropic\system\syn_fwupdate.h \
   ..\SyntropicOS\src\syntropic\system\syn_ota.h \
@@ -378,6 +392,8 @@ modbus/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\SyntropicOS\src\syntropic\system\..\util\syn_hysteresis.h \
   ..\SyntropicOS\src\syntropic\vm\syn_wasm.h \
   ..\SyntropicOS\src\syntropic\vm\..\common\syn_defs.h \
+  ..\SyntropicOS\src\syntropic\vm\..\pt\syn_pt.h \
+  ..\SyntropicOS\src\syntropic\vm\..\sched\syn_sched.h \
   ..\SyntropicOS\src\syntropic\vm\..\util\syn_qmath.h \
   ..\SyntropicOS\src\syntropic\system\syn_sleep.h \
   ..\SyntropicOS\src\syntropic\system\..\port\syn_port_system.h \
