@@ -2458,7 +2458,7 @@ void HAL_UART_IRQHandler(UART_HandleTypeDef *huart)
   }
 
 }
-
+#if 0
 /**
   * @brief Tx Transfer completed callback.
   * @param huart UART handle.
@@ -2473,7 +2473,7 @@ __weak void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
             the HAL_UART_TxCpltCallback can be implemented in the user file.
    */
 }
-
+#endif
 /**
   * @brief  Tx Half Transfer completed callback.
   * @param  huart UART handle.

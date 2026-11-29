@@ -53,6 +53,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -92,6 +93,7 @@ typedef struct {
 } SYN_ParamStore;
 
 /* ── API ────────────────────────────────────────────────────────────────── */
+void print_flash_status(const SYN_ParamStore *store);
 
 /**
  * @brief Initialize the parameter store.

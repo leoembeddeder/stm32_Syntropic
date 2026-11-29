@@ -32,6 +32,7 @@ modbus/port_stm32_hal.o: \
   ..\Drivers\STM32F7xx_HAL_Driver\Inc\stm32f7xx_hal_tim_ex.h \
   ..\Drivers\STM32F7xx_HAL_Driver\Inc\stm32f7xx_hal_uart.h \
   ..\Drivers\STM32F7xx_HAL_Driver\Inc\stm32f7xx_hal_uart_ex.h \
+  ..\SyntropicOS\src\syntropic\common\syn_compiler.h \
   ..\SyntropicOS\src\syntropic\common\syn_defs.h \
   ..\SyntropicOS\src\syntropic\port\syn_port_gpio.h \
   ..\SyntropicOS\src\syntropic\port\syn_port_system.h \
@@ -40,4 +41,5 @@ modbus/port_stm32_hal.o: \
   ..\SyntropicOS\src\syntropic\port\syn_port_uart.h \
   ..\SyntropicOS\src\syntropic\util\syn_assert.h \
   ..\SyntropicOS\src\syntropic\util\..\common\syn_compiler.h \
-  ..\SyntropicOS\src\syntropic\port\syn_port_serial.h
+  ..\SyntropicOS\src\syntropic\port\syn_port_serial.h \
+  ..\SyntropicOS\src\syntropic\port\syn_port_aes.h
